@@ -2,7 +2,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { approvalPolicy, isApprovalRequired } from "./approvalPolicy.js";
 import { captureToolHandler } from "./toolHandlerRegistry.js";
-import { findManifestAction } from "./toolManifest.js";
+import type { ApprovalTarget } from "./approvalPolicy.js";
+import {
+  BATCH_ACTION,
+  BATCH_TOOL_NAME,
+  BatchStepSchema,
+  resolveActionCall,
+  resolveBatchPlan,
+} from "./batchPlan.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -20,6 +27,7 @@ const PreviewResponseSchema = z.object({
   capabilities: z.array(z.string()),
   safeForRetry: z.boolean(),
   instruction: z.string(),
+  warnings: z.array(z.string()).optional(),
 });
 
 const ApprovalResponseSchema = z.object({
@@ -30,30 +38,38 @@ const ApprovalResponseSchema = z.object({
   expiresAt: z.string(),
   drawingFingerprint: z.string(),
   instruction: z.string(),
+  warnings: z.array(z.string()).optional(),
 });
 
-function resolveApprovalTarget(args: { toolName: string; action: string; parameters: JsonObject }) {
-  const target = findManifestAction(args.toolName, args.action);
-  if (!target) {
-    throw new Error(`Unknown tool action '${args.toolName}' / '${args.action}'.`);
+interface ResolvedApproval {
+  target: ApprovalTarget;
+  parameters: JsonObject;
+  warnings: string[];
+}
+
+function resolveApprovalTarget(args: { toolName: string; action: string; parameters: JsonObject }): ResolvedApproval {
+  if (args.toolName === BATCH_TOOL_NAME) {
+    if (args.action !== BATCH_ACTION) {
+      throw new Error(`'${BATCH_TOOL_NAME}' only supports action '${BATCH_ACTION}'.`);
+    }
+    const steps = z.array(BatchStepSchema).parse(args.parameters.steps);
+    const plan = resolveBatchPlan(steps);
+    return { target: plan.target, parameters: plan.approvalParameters, warnings: plan.warnings };
   }
 
-  const resolved = target.exposure.resolveAction(args.parameters);
-  if (resolved.action !== args.action) {
-    throw new Error(
-      `Parameters do not resolve to action '${args.action}' for tool '${args.toolName}'. ` +
-      "Include the tool action in parameters when calling a multi-action tool.",
-    );
-  }
-  target.actionDefinition.inputSchema.parse(resolved.args);
-  return target;
+  const call = resolveActionCall(args);
+  return { target: call.target, parameters: call.parsedArgs, warnings: call.warnings };
+}
+
+function withWarnings(structuredContent: JsonObject, warnings: string[]): JsonObject {
+  return warnings.length > 0 ? { ...structuredContent, warnings } : structuredContent;
 }
 
 function successResult(structuredContent: JsonObject) {
   return {
     content: [{
       type: "text" as const,
-      text: JSON.stringify(structuredContent, null, 2),
+      text: JSON.stringify(structuredContent),
     }],
     structuredContent,
   };
@@ -71,24 +87,18 @@ export function registerApprovalTool(server: McpServer) {
   const previewHandler = async (rawArgs: JsonObject) => {
     try {
       const args = rawArgs as { toolName: string; action: string; parameters: JsonObject };
-      const target = resolveApprovalTarget(args);
-      const requiresApproval = isApprovalRequired({
-        toolName: args.toolName,
-        action: args.action,
-        capabilities: target.actionDefinition.capabilities,
-        safeForRetry: target.actionDefinition.safeForRetry,
-        requiresActiveDrawing: target.actionDefinition.requiresActiveDrawing,
-      });
-      return successResult({
+      const resolved = resolveApprovalTarget(args);
+      const requiresApproval = isApprovalRequired(resolved.target);
+      return successResult(withWarnings({
         status: requiresApproval ? "approval_required" : "ready",
         toolName: args.toolName,
         action: args.action,
-        capabilities: target.actionDefinition.capabilities,
-        safeForRetry: target.actionDefinition.safeForRetry,
+        capabilities: resolved.target.capabilities,
+        safeForRetry: resolved.target.safeForRetry,
         instruction: requiresApproval
           ? "Call civil3d_request_approval with the same toolName, action, and parameters before execution."
           : "This action may be executed directly.",
-      });
+      }, resolved.warnings));
     } catch (error) {
       return errorResult("civil3d_preview_action", error);
     }
@@ -102,26 +112,22 @@ export function registerApprovalTool(server: McpServer) {
         parameters: JsonObject;
         ttlSeconds?: number;
       };
-      const target = resolveApprovalTarget(args);
+      const resolved = resolveApprovalTarget(args);
       const receipt = await approvalPolicy.requestApproval(
-        {
-          toolName: args.toolName,
-          action: args.action,
-          capabilities: target.actionDefinition.capabilities,
-          safeForRetry: target.actionDefinition.safeForRetry,
-          requiresActiveDrawing: target.actionDefinition.requiresActiveDrawing,
-        },
-        args.parameters,
+        resolved.target,
+        resolved.parameters,
         (args.ttlSeconds ?? 300) * 1000,
       );
 
-      return successResult({
+      return successResult(withWarnings({
         status: "approved",
         toolName: args.toolName,
         action: args.action,
         ...receipt,
-        instruction: "Retry the approved tool call with approvalToken and the identical parameters.",
-      });
+        instruction: args.toolName === BATCH_TOOL_NAME
+          ? "Call civil3d_batch with approvalToken and the identical steps; the token covers every step once, in order."
+          : "Retry the approved tool call with approvalToken and the identical parameters.",
+      }, resolved.warnings));
     } catch (error) {
       return errorResult("civil3d_request_approval", error);
     }
@@ -156,7 +162,8 @@ export function registerApprovalTool(server: McpServer) {
     "civil3d_request_approval",
     {
       title: "Request Civil 3D Approval",
-      description: "Issues a short-lived, single-use approval token for a specific destructive or ambiguous Civil 3D action in the active drawing.",
+      description: "Issues a short-lived, single-use approval token for a specific destructive or ambiguous Civil 3D action in the active drawing. " +
+        "For a multi-step order, pass toolName 'civil3d_batch', action 'run' and parameters { steps: [{ toolName, action, parameters }] } to approve the whole list once.",
       inputSchema: approvalInputShape,
       outputSchema: ApprovalResponseSchema,
       annotations: {

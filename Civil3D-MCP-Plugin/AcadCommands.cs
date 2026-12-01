@@ -24,6 +24,7 @@ public static class AcadCommands
       var modelSpace = CivilObjectUtils.GetRequiredObject<BlockTableRecord>(transaction, blockTable[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
 
       using var polyline = new Polyline();
+      var elevations = new List<double>();
       for (var index = 0; index < pointsNode.Count; index++)
       {
         if (pointsNode[index] is not JsonObject point)
@@ -33,7 +34,23 @@ public static class AcadCommands
 
         var x = point["x"]?.GetValue<double>() ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Point is missing x.");
         var y = point["y"]?.GetValue<double>() ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Point is missing y.");
+        if (point["z"] is JsonNode z) elevations.Add(z.GetValue<double>());
         polyline.AddVertexAt(index, new Point2d(x, y), 0, 0, 0);
+      }
+
+      // A 2D polyline has one elevation for all vertices (e.g. a contour line for add_contours); z used to be dropped.
+      var elevation = PluginRuntime.GetOptionalDouble(parameters, "elevation");
+      if (elevation.HasValue)
+      {
+        if (elevations.Any(z => Math.Abs(z - elevation.Value) > 1e-9))
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Point z values differ from 'elevation'; give one or the other. Nothing was created.");
+        polyline.Elevation = elevation.Value;
+      }
+      else if (elevations.Count > 0)
+      {
+        if (elevations.Max() - elevations.Min() > 1e-9)
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "A 2D polyline has a single elevation: give every point the same z, or use create_3dpolyline. Nothing was created.");
+        polyline.Elevation = elevations[0];
       }
 
       polyline.Closed = closed;

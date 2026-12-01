@@ -6,6 +6,11 @@ import { maybeStoreReportResource } from "./reportResourceStore.js";
 import { idempotencyStore } from "./idempotencyStore.js";
 import { createLogger } from "../utils/logger.js";
 import { createRequestId, runWithRequestId } from "../utils/requestContext.js";
+import {
+  assertNoDiscardedParameters,
+  isStrictParamsMode,
+  normalizeCallArguments,
+} from "./parameterNormalization.js";
 import type { ToolCapability, ToolCatalogEntry, ToolDomain } from "./toolMetadata.js";
 
 type JsonObject = Record<string, unknown>;
@@ -77,12 +82,27 @@ function uniqueCapabilities(values: Iterable<ToolCapability | undefined>): ToolC
   return [...new Set([...values].filter((value): value is ToolCapability => Boolean(value)))];
 }
 
+function formatZodIssues(error: z.ZodError): string {
+  const maxIssues = 10;
+  const issues = error.issues.slice(0, maxIssues).map((issue) => {
+    const path = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+    return `${path}: ${issue.message}`;
+  });
+  const more = error.issues.length > maxIssues ? `; ... (${error.issues.length - maxIssues} more)` : "";
+  return `${issues.join("; ")}${more}`;
+}
+
 function buildToolErrorResult(toolName: string, actionName: string | undefined, error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  const typedErrorCode = error && typeof error === "object" && "code" in error
-    && typeof error.code === "string"
-    ? error.code
-    : undefined;
+  const isZodError = error instanceof z.ZodError;
+  const message = isZodError
+    ? `Invalid arguments: ${formatZodIssues(error)}`
+    : error instanceof Error ? error.message : String(error);
+  const typedErrorCode = isZodError
+    ? "CIVIL3D.INVALID_INPUT"
+    : error && typeof error === "object" && "code" in error
+      && typeof error.code === "string"
+      ? error.code
+      : undefined;
   const errorCode = typedErrorCode ?? inferDomainErrorCode(message);
   const typedRpcCode = error && typeof error === "object" && "rpcCode" in error
     && typeof error.rpcCode === "number"
@@ -97,13 +117,26 @@ function buildToolErrorResult(toolName: string, actionName: string | undefined, 
     content: [
       {
         type: "text" as const,
-        text: `${scopedName} failed: ${message}`,
+        text: `${scopedName} failed [${errorCode}]: ${message}`,
       },
     ],
     isError: true,
     errorCode,
     rpcCode,
   };
+}
+
+// A response that fails its schema is a tool bug, not bad input: without this it surfaced as INVALID_INPUT
+// and the agent kept changing correct arguments.
+function parseActionResponse(actionDefinition: DomainActionDefinition, actionName: string, response: unknown): unknown {
+  if (!actionDefinition.responseSchema) return response;
+  const result = actionDefinition.responseSchema.safeParse(response);
+  if (result.success) return result.data;
+  const error = new Error(
+    `The plugin response for '${actionName}' does not match the expected schema (tool bug, not your arguments): ${formatZodIssues(result.error)}`,
+  ) as Error & { code: string };
+  error.code = "CIVIL3D.INTERNAL_ERROR";
+  throw error;
 }
 
 function inferDomainErrorCode(message: string): string {
@@ -122,7 +155,7 @@ function inferRpcErrorCode(domainCode: string): number {
   if (domainCode === "CIVIL3D.UNAVAILABLE") return -32001;
   if (domainCode === "CIVIL3D.OBJECT_NOT_FOUND") return -32004;
   if (domainCode === "CIVIL3D.TIMEOUT") return -32008;
-  if (domainCode === "CIVIL3D.CONFLICT") return -32009;
+  if (domainCode === "CIVIL3D.CONFLICT" || domainCode === "CIVIL3D.APPROVAL_REQUIRED" || domainCode === "CIVIL3D.APPROVAL_INVALID") return -32009;
   if (domainCode === "CIVIL3D.CANCELLED") return -32010;
   return -32000;
 }
@@ -133,8 +166,12 @@ async function executeExposure(
   rawArgs: JsonObject,
   progressExtra?: ToolProgressExtra,
 ) {
-  const resolved = exposure.resolveAction(rawArgs);
-  const actionName = resolved.action;
+  const normalized = normalizeCallArguments(
+    exposure,
+    rawArgs,
+    (name) => exposure.supportedActions.includes(name) ? definition.actions[name] : undefined,
+  );
+  const actionName = normalized.action;
 
   if (!exposure.supportedActions.includes(actionName)) {
     throw new Error(
@@ -148,7 +185,9 @@ async function executeExposure(
     throw new Error(`Action '${actionName}' is not defined for domain '${definition.domain}'.`);
   }
 
-  const parsedArgs = actionDefinition.inputSchema.parse(resolved.args);
+  assertNoDiscardedParameters(exposure, normalized, actionDefinition);
+  const parsedArgs = normalized.parsedArgs;
+  const warnings = normalized.warnings;
   const idempotencyKey = typeof rawArgs.idempotencyKey === "string"
     ? rawArgs.idempotencyKey
     : undefined;
@@ -167,7 +206,7 @@ async function executeExposure(
         safeForRetry: actionDefinition.safeForRetry,
         requiresActiveDrawing: actionDefinition.requiresActiveDrawing,
       },
-      rawArgs,
+      { ...parsedArgs, approvalToken: rawArgs.approvalToken },
     );
     await emitProgress(
       progressExtra,
@@ -176,15 +215,14 @@ async function executeExposure(
       `${exposure.displayName}: validated and executing '${actionName}'.`,
     );
     const response = await actionDefinition.execute(parsedArgs);
-    const validatedResponse = actionDefinition.responseSchema
-      ? actionDefinition.responseSchema.parse(response)
-      : response;
-    const serializedResponse = JSON.stringify(validatedResponse, null, 2);
+    const validatedResponse = parseActionResponse(actionDefinition, actionName, response);
+    const serializedResponse = JSON.stringify(validatedResponse);
     const reportResource = maybeStoreReportResource(actionName, serializedResponse);
 
     return {
       content: [
         { type: "text" as const, text: serializedResponse },
+        ...warnings.map((warning) => ({ type: "text" as const, text: `Warning: ${warning}` })),
         ...(reportResource ? [{
           type: "resource_link" as const,
           uri: reportResource.uri,
@@ -194,7 +232,11 @@ async function executeExposure(
           size: reportResource.size,
         }] : []),
       ],
-      structuredContent: { action: actionName, result: validatedResponse },
+      structuredContent: {
+        action: actionName,
+        result: validatedResponse,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
     };
   };
 
@@ -251,7 +293,11 @@ export function buildExposureOutputSchema(
       ? responseSchemas[0]
       : z.union(responseSchemas as unknown as [ZodTypeAny, ZodTypeAny, ...ZodTypeAny[]]);
 
-  return z.object({ action: actionSchema, result: resultSchema });
+  return z.object({
+    action: actionSchema,
+    result: resultSchema,
+    warnings: z.array(z.string()).optional(),
+  });
 }
 
 export function buildExposureAnnotations(
@@ -338,17 +384,19 @@ export function registerSelectedDomainTools(
   definition: DomainToolDefinition,
   exposures: DomainToolExposure[],
 ) {
+  const strictParams = isStrictParamsMode();
   for (const exposure of exposures) {
+    const inputShape = {
+      ...exposure.inputShape,
+      approvalToken: z.string().min(1).optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
+    };
     server.registerTool(
       exposure.toolName,
       {
         title: exposure.displayName,
         description: exposure.description,
-        inputSchema: {
-          ...exposure.inputShape,
-          approvalToken: z.string().min(1).optional(),
-          idempotencyKey: z.string().min(1).max(128).optional(),
-        },
+        inputSchema: strictParams ? z.object(inputShape).strict() : inputShape,
         outputSchema: buildExposureOutputSchema(definition, exposure),
         annotations: buildExposureAnnotations(definition, exposure),
       },
@@ -371,7 +419,9 @@ export function buildDomainToolCatalogEntries(definition: DomainToolDefinition):
       capabilities: exposure.capabilities ?? uniqueCapabilities(
         supportedActionDefinitions.flatMap((action) => action.capabilities),
       ),
-      operations: exposure.operations ?? (exposure.supportedActions.length > 1
+      // A single-action tool that still takes `action` (civil3d_health, civil3d_slope_analysis) needs its
+      // operation listed, or orchestrate only knows it as "execute" and rejects the real action name.
+      operations: exposure.operations ?? (exposure.supportedActions.length > 1 || "action" in exposure.inputShape
         ? exposure.supportedActions
         : undefined),
       pluginMethods: exposure.pluginMethods ?? uniqueStrings(

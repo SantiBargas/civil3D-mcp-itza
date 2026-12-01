@@ -481,24 +481,21 @@ one or more operations; alias rows show an em dash in the **Operations** column.
 </details>
 
 <details>
-<summary><strong>Alignment (9 tools)</strong></summary>
+<summary><strong>Alignment (6 tools)</strong></summary>
 
 | Tool | Description |
 |------|-------------|
 | `civil3d_alignment` | Reads alignments, converts stationing, create/delete |
 | `civil3d_alignment_report` | Builds structured alignment geometry report |
-| `civil3d_alignment_get_station_offset` | Returns station/offset of an XY point relative to an alignment |
 | `civil3d_alignment_add_tangent` | Appends a fixed tangent entity to an alignment |
-| `civil3d_alignment_add_spiral` | Appends a spiral (transition curve) to an alignment |
 | `civil3d_alignment_delete_entity` | Deletes a tangent/curve/spiral entity by index |
 | `civil3d_alignment_offset_create` | Creates a new offset alignment at a constant distance |
 | `civil3d_alignment_set_station_equation` | Adds a station equation to an alignment |
-| `civil3d_alignment_widen_transition` | Creates a variable-offset widening/narrowing transition region |
 
 </details>
 
 <details>
-<summary><strong>Profile (10 tools)</strong></summary>
+<summary><strong>Profile (9 tools)</strong></summary>
 
 | Tool | Description |
 |------|-------------|
@@ -508,7 +505,6 @@ one or more operations; alias rows show an em dash in the **Operations** column.
 | `civil3d_profile_add_pvi` | Adds a PVI to a layout profile |
 | `civil3d_profile_add_curve` | Adds a parabolic vertical curve at an existing PVI |
 | `civil3d_profile_delete_pvi` | Deletes the PVI nearest to a specified station |
-| `civil3d_profile_set_grade` | Sets the grade of a tangent entity |
 | `civil3d_profile_check_k_values` | Validates K-values against AASHTO minimums for design speed |
 | `civil3d_profile_view_create` | Creates a profile view at a specified insertion point |
 | `civil3d_profile_view_band_set` | Applies a band set style to an existing profile view |
@@ -528,7 +524,7 @@ one or more operations; alias rows show an em dash in the **Operations** column.
 </details>
 
 <details>
-<summary><strong>Surface (15 tools)</strong></summary>
+<summary><strong>Surface (14 tools)</strong></summary>
 
 | Tool | Description |
 |------|-------------|
@@ -545,7 +541,6 @@ one or more operations; alias rows show an em dash in the **Operations** column.
 | `civil3d_surface_volume_report` | Formatted human-readable cut/fill volume report |
 | `civil3d_surface_comparison_workflow` | Structured two-surface comparison with cut/fill volumes |
 | `civil3d_surface_create_from_dem` | Create TIN surface from DEM file (.dem, .tif, .asc, .flt) |
-| `civil3d_surface_watershed_add` | Add watershed analysis: drainage basins and flow paths |
 | `civil3d_surface_drainage_workflow` | Surface drainage workflow: flow path, elevation sampling, runoff estimate |
 
 </details>

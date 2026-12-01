@@ -155,7 +155,8 @@ public static class PluginRuntime
     catch (Exception ex)
     {
       PluginLog.Error("Dispatch", $"<- {method} [{CurrentRequestId.Value ?? "no-id"}] unhandled failure durationMs={timer.ElapsedMilliseconds} category={ex.GetType().Name}", ex);
-      return JsonRpcProtocol.SerializeError(id, -32603, "CIVIL3D.INTERNAL_ERROR", "The Civil 3D plugin encountered an unexpected error.");
+      var (code, message) = ResponseShapes.DescribeUnexpected(ex, method);
+      return JsonRpcProtocol.SerializeError(id, JsonRpcProtocol.NumericErrorCode(code), code, message);
     }
     finally
     {

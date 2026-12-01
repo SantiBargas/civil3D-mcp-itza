@@ -835,10 +835,11 @@ public static class HydrologyCommands
     var designFlowMultiplier = PluginRuntime.GetOptionalDouble(parameters, "designFlowMultiplier") ?? 1d;
     var tailwaterElevation = PluginRuntime.GetOptionalDouble(parameters, "tailwaterElevation");
     var manningsN = PluginRuntime.GetOptionalDouble(parameters, "manningsN") ?? 0.013d;
-    var minCoverDepth = PluginRuntime.GetOptionalDouble(parameters, "minCoverDepth") ?? 2d;
-    var minVelocity = PluginRuntime.GetOptionalDouble(parameters, "minVelocity") ?? 2d;
-    var maxVelocity = PluginRuntime.GetOptionalDouble(parameters, "maxVelocity") ?? 10d;
-    var minSlope = PluginRuntime.GetOptionalDouble(parameters, "minSlope") ?? 0.5d;
+    var minCoverDepth = PluginRuntime.GetOptionalDouble(parameters, "minCoverDepth");
+    var minVelocity = PluginRuntime.GetOptionalDouble(parameters, "minVelocity");
+    var maxVelocity = PluginRuntime.GetOptionalDouble(parameters, "maxVelocity");
+    var minSlope = PluginRuntime.GetOptionalDouble(parameters, "minSlope");
+    var linearUnits = await CivilExecution.ReadAsync<string>((doc, civilDoc, database, transaction) => CivilObjectUtils.LinearUnits(database));
 
     var runoff = RequireDictionary(
       await EstimateRunoffAsync(new JsonObject
@@ -853,13 +854,18 @@ public static class HydrologyCommands
 
     var runoffRate = RequireDictionary(runoff["runoffRate"], "estimateHydrologyRunoff.runoffRate");
     var designFlowCfs = RequireDouble(runoffRate["cfs"], "estimateHydrologyRunoff.runoffRate.cfs") * designFlowMultiplier;
+    var metric = linearUnits == "meters";
+    // The pipe analyses read flows in drawing units (m3/s in metric drawings, cfs otherwise).
+    var designFlow = metric
+      ? RequireDouble(runoffRate["cubicMetersPerSecond"], "estimateHydrologyRunoff.runoffRate.cubicMetersPerSecond") * designFlowMultiplier
+      : designFlowCfs;
 
     var hglAnalysis = RequireDictionary(
       await PipeHydraulicsCommands.CalculatePipeNetworkHglAsync(new JsonObject
       {
         ["networkName"] = networkName,
         ["tailwaterElevation"] = tailwaterElevation,
-        ["designFlow"] = designFlowCfs,
+        ["designFlow"] = designFlow,
         ["manningsN"] = manningsN,
       }),
       "calculatePipeNetworkHgl");
@@ -868,7 +874,7 @@ public static class HydrologyCommands
       await PipeHydraulicsCommands.AnalyzePipeNetworkHydraulicsAsync(new JsonObject
       {
         ["networkName"] = networkName,
-        ["designFlow"] = designFlowCfs,
+        ["designFlow"] = designFlow,
         ["manningsN"] = manningsN,
         ["minCoverDepth"] = minCoverDepth,
         ["minVelocity"] = minVelocity,
@@ -891,6 +897,8 @@ public static class HydrologyCommands
       },
       ["runoffEstimate"] = runoff,
       ["designFlowCfs"] = designFlowCfs,
+      ["designFlow"] = designFlow,
+      ["designFlowUnits"] = metric ? "m3/s" : "cfs",
       ["hglAnalysis"] = hglAnalysis,
       ["hydraulicAnalysis"] = hydraulicAnalysis,
     };

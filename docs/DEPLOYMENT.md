@@ -50,8 +50,8 @@ dependencies, validates the manifest with the official MCPB CLI, and writes:
 
 ```text
 dist/claude-desktop/
-├── civil3d-mcp-<version>.mcpb
-├── civil3d-mcp-<version>.dxt
+├── civil3d-mcp-itza-<version>.mcpb
+├── civil3d-mcp-itza-<version>.dxt
 └── SHA256SUMS.txt
 ```
 
@@ -65,7 +65,7 @@ npm run package:claude:validate
 
 1. Open **Settings > Extensions**.
 2. Open **Advanced settings** and select **Install Extension**.
-3. Select `civil3d-mcp-<version>.mcpb`.
+3. Select `civil3d-mcp-itza-<version>.mcpb`.
 4. For a standard local setup, keep Civil 3D at `localhost:8080` and the HTTP
    bridge at `127.0.0.1:3000`.
 5. Open Civil 3D with `Civil3DMcpPlugin.dll` loaded, then ask Claude to run
@@ -153,11 +153,11 @@ The package is configured for npm publishing as-is. The `files` field in `packag
 
 ```json
 {
-  "name": "civil3d-mcp",
-  "version": "1.2.1",
+  "name": "civil3d-mcp-itza",
+  "version": "<package.json version>",
   "main": "build/index.js",
   "bin": {
-    "civil3d-mcp": "./build/index.js"
+    "civil3d-mcp-itza": "./build/index.js"
   },
   "files": ["build"]
 }
@@ -213,12 +213,15 @@ dotnet build Civil3D-MCP-Plugin\Civil3DMcpPlugin.csproj -c Release
 # Separate intermediate folder so it does not clash with the .NET 8 build.
 dotnet build Civil3D-MCP-Plugin\Civil3DMcpPlugin.csproj -c Release `
   -p:PluginTfm=net10.0-windows -p:Civil3DReferencesPath=..\C_References\2027 `
-  -p:BaseIntermediateOutputPath=..\obj-net10\
+  -p:BaseIntermediateOutputPath=../obj-2027/
 ```
 
-The 2026 DLL is in `Civil3D-MCP-Plugin/bin/Release/net8.0-windows/`; for 2027 pass
-`-o <folder>` to choose the output. `scripts/build-kit.ps1` builds both and packages
-them (run it from bash: `powershell.exe -File scripts/build-kit.ps1`).
+The DLLs land in `Civil3D-MCP-Plugin/bin/Release/net8.0-windows/` and
+`.../net10.0-windows/` (`-o <folder>` to choose another output). `scripts/build-kit.ps1`
+builds both and packages them into `dist/kit/` with a `LEEME.txt`. On a development
+machine `scripts/civil3d.ps1 -Compilar` builds both with Civil 3D still open and only
+then closes it and copies each DLL to the installed bundle (`-Versiones 2026` builds one;
+`-Version 2027` makes `-Abrir`/`-Cerrar` act on 2027).
 
 ### Load into Civil 3D
 
@@ -230,7 +233,7 @@ a time (both listen on port 8080).
 
 Civil 3D shows an "unsigned executable" prompt for the DLL. Choose **Load always**, or add
 the bundle's `Contents\2026` / `Contents\2027` folders to the `TRUSTEDPATHS` system
-variable (per profile; `scripts/civil3d.ps1` does it for 2026).
+variable (per profile; `scripts/civil3d.ps1 -Compilar` does it for each version it builds).
 
 Manual loading:
 
@@ -379,7 +382,7 @@ Expected response when Civil 3D is connected:
 ```json
 {
   "connected": true,
-  "pluginVersion": "1.2.1.0",
+  "pluginVersion": "<version>.0",
   "drawingLoaded": true,
   "queueDepth": 0,
   "queueCapacity": 64,

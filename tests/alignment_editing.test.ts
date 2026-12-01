@@ -1,517 +1,112 @@
 import { describe, it, expect } from "vitest";
-import { z } from "zod";
+import { ALIGNMENT_DOMAIN_DEFINITION } from "../src/tools/domains/alignmentDomain.js";
+import { PROFILE_DOMAIN_DEFINITION } from "../src/tools/domains/profileDomain.js";
 
-// ─── Input schemas (mirrored from civil3d_alignment_editing.ts) ──────────────
+const alignment = ALIGNMENT_DOMAIN_DEFINITION.actions;
+const profile = PROFILE_DOMAIN_DEFINITION.actions;
 
-const AlignmentAddTangentSchema = z.object({
-  alignmentName: z.string(),
-  startX: z.number(),
-  startY: z.number(),
-  endX: z.number(),
-  endY: z.number(),
-});
+function accepts(schema: { safeParse: (value: unknown) => { success: boolean } }, value: unknown): boolean {
+  return schema.safeParse(value).success;
+}
 
-const AlignmentAddCurveSchema = z.object({
-  alignmentName: z.string(),
-  passThroughX: z.number(),
-  passThroughY: z.number(),
-  radius: z.number().positive(),
-});
+describe("alignment add_tangent schema", () => {
+  const schema = alignment.add_tangent.inputSchema;
+  const valid = { action: "add_tangent", name: "Road A", startX: 0, startY: 0, endX: 100, endY: 0 };
 
-const AlignmentAddSpiralSchema = z.object({
-  alignmentName: z.string(),
-  spiralType: z.enum(["clothoid", "cubic", "biquadratic"]).optional().default("clothoid"),
-  startX: z.number(),
-  startY: z.number(),
-  startRadius: z.number(),
-  endRadius: z.number(),
-  length: z.number().positive(),
-});
-
-const AlignmentDeleteEntitySchema = z.object({
-  alignmentName: z.string(),
-  entityIndex: z.number().int().min(0),
-});
-
-const AlignmentSetStationEquationSchema = z.object({
-  alignmentName: z.string(),
-  rawStation: z.number(),
-  nominalStation: z.number(),
-});
-
-const AlignmentGetStationOffsetSchema = z.object({
-  alignmentName: z.string(),
-  x: z.number(),
-  y: z.number(),
-});
-
-const AlignmentOffsetCreateSchema = z.object({
-  alignmentName: z.string(),
-  offsetName: z.string(),
-  offset: z.number(),
-  style: z.string().optional(),
-  layer: z.string().optional(),
-  labelSet: z.string().optional(),
-});
-
-const AlignmentWidenTransitionSchema = z.object({
-  alignmentName: z.string(),
-  side: z.enum(["left", "right"]),
-  startStation: z.number(),
-  endStation: z.number(),
-  startOffset: z.number(),
-  endOffset: z.number(),
-  offsetName: z.string().optional(),
-});
-
-// ─── Input schemas (mirrored from civil3d_profile_editing.ts) ────────────────
-
-const ProfileAddPviSchema = z.object({
-  alignmentName: z.string(),
-  profileName: z.string(),
-  station: z.number(),
-  elevation: z.number(),
-});
-
-const ProfileDeletePviSchema = z.object({
-  alignmentName: z.string(),
-  profileName: z.string(),
-  station: z.number(),
-});
-
-const ProfileAddCurveSchema = z.object({
-  alignmentName: z.string(),
-  profileName: z.string(),
-  pviStation: z.number(),
-  length: z.number().positive(),
-  curveType: z.enum(["symmetric_parabola", "asymmetric_parabola"])
-    .optional()
-    .default("symmetric_parabola"),
-});
-
-const ProfileGetElevationSchema = z.object({
-  alignmentName: z.string(),
-  profileName: z.string(),
-  station: z.number(),
-});
-
-// ─── civil3d_alignment_add_tangent ───────────────────────────────────────────
-
-describe("civil3d_alignment_add_tangent input schema", () => {
   it("accepts valid args", () => {
-    expect(
-      AlignmentAddTangentSchema.safeParse({
-        alignmentName: "Main Road CL",
-        startX: 1000,
-        startY: 2000,
-        endX: 1500,
-        endY: 2000,
-      }).success,
-    ).toBe(true);
+    expect(accepts(schema, valid)).toBe(true);
   });
 
-  it("rejects missing alignmentName", () => {
-    expect(
-      AlignmentAddTangentSchema.safeParse({
-        startX: 1000,
-        startY: 2000,
-        endX: 1500,
-        endY: 2000,
-      }).success,
-    ).toBe(false);
+  it("rejects a missing name", () => {
+    const { name: _name, ...withoutName } = valid;
+    expect(accepts(schema, withoutName)).toBe(false);
   });
 
   it("rejects non-numeric coordinates", () => {
-    expect(
-      AlignmentAddTangentSchema.safeParse({
-        alignmentName: "Road",
-        startX: "abc",
-        startY: 0,
-        endX: 1,
-        endY: 0,
-      }).success,
-    ).toBe(false);
+    expect(accepts(schema, { ...valid, startX: "0" })).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_add_curve ─────────────────────────────────────────────
+describe("alignment delete_entity schema", () => {
+  const schema = alignment.delete_entity.inputSchema;
 
-describe("civil3d_alignment_add_curve input schema", () => {
-  it("accepts valid args", () => {
-    expect(
-      AlignmentAddCurveSchema.safeParse({
-        alignmentName: "Road",
-        passThroughX: 1250,
-        passThroughY: 2050,
-        radius: 300,
-      }).success,
-    ).toBe(true);
+  it("accepts index 0", () => {
+    expect(accepts(schema, { action: "delete_entity", name: "Road A", entityIndex: 0 })).toBe(true);
   });
 
-  it("rejects zero radius", () => {
-    expect(
-      AlignmentAddCurveSchema.safeParse({
-        alignmentName: "Road",
-        passThroughX: 1250,
-        passThroughY: 2050,
-        radius: 0,
-      }).success,
-    ).toBe(false);
-  });
-
-  it("rejects negative radius", () => {
-    expect(
-      AlignmentAddCurveSchema.safeParse({
-        alignmentName: "Road",
-        passThroughX: 1250,
-        passThroughY: 2050,
-        radius: -100,
-      }).success,
-    ).toBe(false);
+  it("rejects negative and fractional indices", () => {
+    expect(accepts(schema, { action: "delete_entity", name: "Road A", entityIndex: -1 })).toBe(false);
+    expect(accepts(schema, { action: "delete_entity", name: "Road A", entityIndex: 1.5 })).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_add_spiral ────────────────────────────────────────────
+describe("alignment set_station_equation schema", () => {
+  const schema = alignment.set_station_equation.inputSchema;
 
-describe("civil3d_alignment_add_spiral input schema", () => {
-  it("defaults spiralType to clothoid", () => {
-    const result = AlignmentAddSpiralSchema.parse({
-      alignmentName: "Road",
-      startX: 1000,
-      startY: 2000,
-      startRadius: 0,
-      endRadius: 300,
-      length: 80,
-    });
-    expect(result.spiralType).toBe("clothoid");
+  it("accepts an equation with a negative nominal station", () => {
+    expect(accepts(schema, { action: "set_station_equation", name: "Road A", rawStation: 100, nominalStation: -50 })).toBe(true);
   });
 
-  it("accepts cubic spiral type", () => {
-    expect(
-      AlignmentAddSpiralSchema.safeParse({
-        alignmentName: "Road",
-        spiralType: "cubic",
-        startX: 1000,
-        startY: 2000,
-        startRadius: 0,
-        endRadius: 300,
-        length: 80,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects unknown spiral type", () => {
-    expect(
-      AlignmentAddSpiralSchema.safeParse({
-        alignmentName: "Road",
-        spiralType: "bloch",
-        startX: 1000,
-        startY: 2000,
-        startRadius: 0,
-        endRadius: 300,
-        length: 80,
-      }).success,
-    ).toBe(false);
-  });
-
-  it("rejects zero length", () => {
-    expect(
-      AlignmentAddSpiralSchema.safeParse({
-        alignmentName: "Road",
-        startX: 1000,
-        startY: 2000,
-        startRadius: 0,
-        endRadius: 300,
-        length: 0,
-      }).success,
-    ).toBe(false);
+  it("rejects an unknown direction", () => {
+    expect(accepts(schema, { action: "set_station_equation", name: "Road A", rawStation: 100, nominalStation: 0, direction: "up" })).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_delete_entity ─────────────────────────────────────────
+describe("alignment offset_create schema", () => {
+  const schema = alignment.offset_create.inputSchema;
+  const valid = { action: "offset_create", name: "Road A", offsetName: "Road A - R", offset: 3.5 };
 
-describe("civil3d_alignment_delete_entity input schema", () => {
-  it("accepts valid index 0", () => {
-    expect(
-      AlignmentDeleteEntitySchema.safeParse({
-        alignmentName: "Road",
-        entityIndex: 0,
-      }).success,
-    ).toBe(true);
+  it("accepts right and left offsets", () => {
+    expect(accepts(schema, valid)).toBe(true);
+    expect(accepts(schema, { ...valid, offset: -3.5 })).toBe(true);
   });
 
-  it("rejects negative index", () => {
-    expect(
-      AlignmentDeleteEntitySchema.safeParse({
-        alignmentName: "Road",
-        entityIndex: -1,
-      }).success,
-    ).toBe(false);
-  });
-
-  it("rejects float index", () => {
-    expect(
-      AlignmentDeleteEntitySchema.safeParse({
-        alignmentName: "Road",
-        entityIndex: 1.5,
-      }).success,
-    ).toBe(false);
+  it("rejects a missing offset", () => {
+    const { offset: _offset, ...withoutOffset } = valid;
+    expect(accepts(schema, withoutOffset)).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_set_station_equation ──────────────────────────────────
-
-describe("civil3d_alignment_set_station_equation input schema", () => {
-  it("accepts valid equation", () => {
-    expect(
-      AlignmentSetStationEquationSchema.safeParse({
-        alignmentName: "Road",
-        rawStation: 5280,
-        nominalStation: 0,
-      }).success,
-    ).toBe(true);
+describe("profile add_pvi / delete_pvi / get_elevation schemas", () => {
+  it("add_pvi accepts zero elevation and requires profileName", () => {
+    const schema = profile.add_pvi.inputSchema;
+    expect(accepts(schema, { action: "add_pvi", alignmentName: "A", profileName: "P", station: 50, elevation: 0 })).toBe(true);
+    expect(accepts(schema, { action: "add_pvi", alignmentName: "A", station: 50, elevation: 0 })).toBe(false);
   });
 
-  it("accepts negative nominal station (back station)", () => {
-    expect(
-      AlignmentSetStationEquationSchema.safeParse({
-        alignmentName: "Road",
-        rawStation: 1000,
-        nominalStation: -200,
-      }).success,
-    ).toBe(true);
+  it("delete_pvi rejects a negative tolerance", () => {
+    const schema = profile.delete_pvi.inputSchema;
+    expect(accepts(schema, { action: "delete_pvi", alignmentName: "A", profileName: "P", station: 50 })).toBe(true);
+    expect(accepts(schema, { action: "delete_pvi", alignmentName: "A", profileName: "P", station: 50, tolerance: -1 })).toBe(false);
+  });
+
+  it("get_elevation requires a station", () => {
+    const schema = profile.get_elevation.inputSchema;
+    expect(accepts(schema, { action: "get_elevation", alignmentName: "A", profileName: "P", station: 10 })).toBe(true);
+    expect(accepts(schema, { action: "get_elevation", alignmentName: "A", profileName: "P" })).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_get_station_offset ────────────────────────────────────
+describe("profile add_curve schema", () => {
+  const schema = profile.add_curve.inputSchema;
+  const base = { action: "add_curve", alignmentName: "A", profileName: "P", pviStation: 100 };
 
-describe("civil3d_alignment_get_station_offset input schema", () => {
-  it("accepts valid point", () => {
-    expect(
-      AlignmentGetStationOffsetSchema.safeParse({
-        alignmentName: "Road",
-        x: 1234.5,
-        y: 5678.9,
-      }).success,
-    ).toBe(true);
+  it("accepts a length or a K value", () => {
+    expect(accepts(schema, { ...base, length: 60 })).toBe(true);
+    expect(accepts(schema, { ...base, k: 20 })).toBe(true);
   });
 
-  it("accepts origin point", () => {
-    expect(
-      AlignmentGetStationOffsetSchema.safeParse({
-        alignmentName: "Road",
-        x: 0,
-        y: 0,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects missing y", () => {
-    expect(
-      AlignmentGetStationOffsetSchema.safeParse({
-        alignmentName: "Road",
-        x: 100,
-      }).success,
-    ).toBe(false);
+  it("rejects a zero length and the removed asymmetric curve type", () => {
+    expect(accepts(schema, { ...base, length: 0 })).toBe(false);
+    expect(accepts(schema, { ...base, length: 60, curveType: "asymmetric_parabola" })).toBe(false);
   });
 });
 
-// ─── civil3d_alignment_offset_create ─────────────────────────────────────────
-
-describe("civil3d_alignment_offset_create input schema", () => {
-  it("accepts positive offset (right side)", () => {
-    expect(
-      AlignmentOffsetCreateSchema.safeParse({
-        alignmentName: "Road CL",
-        offsetName: "Road EP Right",
-        offset: 3.65,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("accepts negative offset (left side)", () => {
-    expect(
-      AlignmentOffsetCreateSchema.safeParse({
-        alignmentName: "Road CL",
-        offsetName: "Road EP Left",
-        offset: -3.65,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("accepts all optional fields", () => {
-    expect(
-      AlignmentOffsetCreateSchema.safeParse({
-        alignmentName: "Road CL",
-        offsetName: "Road EP Right",
-        offset: 3.65,
-        style: "Offset Alignment",
-        layer: "C-ROAD-EDGE",
-        labelSet: "Standard",
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects missing offset", () => {
-    expect(
-      AlignmentOffsetCreateSchema.safeParse({
-        alignmentName: "Road",
-        offsetName: "Offset",
-      }).success,
-    ).toBe(false);
-  });
-});
-
-// ─── civil3d_alignment_widen_transition ──────────────────────────────────────
-
-describe("civil3d_alignment_widen_transition input schema", () => {
-  it("accepts valid right-side widening", () => {
-    expect(
-      AlignmentWidenTransitionSchema.safeParse({
-        alignmentName: "Road CL",
-        side: "right",
-        startStation: 100,
-        endStation: 150,
-        startOffset: 3.65,
-        endOffset: 7.3,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("accepts left side", () => {
-    expect(
-      AlignmentWidenTransitionSchema.safeParse({
-        alignmentName: "Road CL",
-        side: "left",
-        startStation: 200,
-        endStation: 250,
-        startOffset: 3.65,
-        endOffset: 7.3,
-        offsetName: "Turn Lane",
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects invalid side", () => {
-    expect(
-      AlignmentWidenTransitionSchema.safeParse({
-        alignmentName: "Road CL",
-        side: "center",
-        startStation: 100,
-        endStation: 150,
-        startOffset: 3.65,
-        endOffset: 7.3,
-      }).success,
-    ).toBe(false);
-  });
-});
-
-// ─── civil3d_profile_add_pvi ─────────────────────────────────────────────────
-
-describe("civil3d_profile_add_pvi input schema", () => {
-  it("accepts valid PVI args", () => {
-    expect(
-      ProfileAddPviSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "Proposed FG",
-        station: 250.0,
-        elevation: 152.45,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("accepts zero elevation", () => {
-    expect(
-      ProfileAddPviSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "Proposed FG",
-        station: 0,
-        elevation: 0,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects missing profileName", () => {
-    expect(
-      ProfileAddPviSchema.safeParse({
-        alignmentName: "Road",
-        station: 250,
-        elevation: 152,
-      }).success,
-    ).toBe(false);
-  });
-});
-
-// ─── civil3d_profile_delete_pvi ──────────────────────────────────────────────
-
-describe("civil3d_profile_delete_pvi input schema", () => {
-  it("accepts valid args", () => {
-    expect(
-      ProfileDeletePviSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "Proposed FG",
-        station: 250,
-      }).success,
-    ).toBe(true);
-  });
-});
-
-// ─── civil3d_profile_add_curve ───────────────────────────────────────────────
-
-describe("civil3d_profile_add_curve input schema", () => {
-  it("defaults to symmetric_parabola", () => {
-    const result = ProfileAddCurveSchema.parse({
-      alignmentName: "Road",
-      profileName: "FG",
-      pviStation: 250,
-      length: 100,
-    });
-    expect(result.curveType).toBe("symmetric_parabola");
-  });
-
-  it("accepts asymmetric_parabola", () => {
-    expect(
-      ProfileAddCurveSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "FG",
-        pviStation: 250,
-        length: 100,
-        curveType: "asymmetric_parabola",
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects zero curve length", () => {
-    expect(
-      ProfileAddCurveSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "FG",
-        pviStation: 250,
-        length: 0,
-      }).success,
-    ).toBe(false);
-  });
-});
-
-// ─── civil3d_profile_get_elevation ───────────────────────────────────────────
-
-describe("civil3d_profile_get_elevation input schema", () => {
-  it("accepts valid args", () => {
-    expect(
-      ProfileGetElevationSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "EG",
-        station: 500.0,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects missing station", () => {
-    expect(
-      ProfileGetElevationSchema.safeParse({
-        alignmentName: "Road",
-        profileName: "EG",
-      }).success,
-    ).toBe(false);
+describe("removed alignment/profile actions stay removed", () => {
+  it("add_spiral, get_station_offset, widen_transition and set_grade are not domain actions", () => {
+    const names = [...Object.keys(alignment), ...Object.keys(profile)];
+    for (const removed of ["add_spiral", "get_station_offset", "widen_transition", "set_grade"]) {
+      expect(names).not.toContain(removed);
+    }
   });
 });

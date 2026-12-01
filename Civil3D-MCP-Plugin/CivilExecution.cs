@@ -1,6 +1,9 @@
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.Civil.ApplicationServices;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using App = Autodesk.AutoCAD.ApplicationServices.Application;
 
 namespace Civil3DMcpPlugin;
@@ -11,6 +14,13 @@ public static class CivilExecution
 
   // Below the 120 s MCP command timeout so the caller gets the plugin's own error.
   private static readonly TimeSpan IdleStartTimeout = TimeSpan.FromSeconds(90);
+
+  // Opt-in until verified live: a document lock that names a command is meant to make AutoCAD record the
+  // write as its own UNDO group (plain LockDocument() writes merge into whatever group is open, so
+  // drawing undo could not take back a plugin operation).
+  private const string UndoGroupCommandName = "MCPITZA";
+  private static readonly bool UndoGroupsEnabled =
+    string.Equals(Environment.GetEnvironmentVariable("CIVIL3D_MCP_UNDO_GROUPS"), "true", StringComparison.OrdinalIgnoreCase);
 
   // Reads and writes run on the main thread from Application.Idle (application context),
   // not through ExecuteInCommandContextAsync: any operation that triggers a deferred Civil 3D
@@ -106,12 +116,34 @@ public static class CivilExecution
     {
       App.Idle -= OnIdle;
       if (Interlocked.Exchange(ref started, 1) == 0)
+      {
+        var dialogs = HostWindows.GetModalDialogTitles();
         throw new JsonRpcDispatchException(
           "CIVIL3D.COMMAND_FAILED",
-          $"Civil 3D did not become idle within {IdleStartTimeout.TotalSeconds:F0} s; the operation was not run.");
+          dialogs.Count > 0
+            ? $"Civil 3D did not become idle within {IdleStartTimeout.TotalSeconds:F0} s because a modal dialog is open ({string.Join(", ", dialogs.Select(title => $"'{title}'"))}); close it in Civil 3D and retry. The operation was not run."
+            : $"Civil 3D did not become idle within {IdleStartTimeout.TotalSeconds:F0} s; the operation was not run.");
+      }
       // The work already started on the main thread; wait for its real outcome.
     }
     return await completion.Task;
+  }
+
+  // Not serialized with the host gate: health must answer while an operation runs, and a busy main thread is what it reports.
+  public static async Task<bool> ProbeIdleAsync(TimeSpan timeout)
+  {
+    var reached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    void OnIdle(object? sender, EventArgs e)
+    {
+      App.Idle -= OnIdle;
+      reached.TrySetResult(true);
+    }
+
+    App.Idle += OnIdle;
+    var finished = await Task.WhenAny(reached.Task, Task.Delay(timeout));
+    if (finished == reached.Task) return true;
+    App.Idle -= OnIdle;
+    return false;
   }
 
   private static void EnsureExpectedDrawing(Document doc, string? expectedDrawingIdentity)
@@ -136,7 +168,9 @@ public static class CivilExecution
     var civilDoc = CivilApplication.ActiveDocument ?? throw new JsonRpcDispatchException("CIVIL3D.NO_DRAWING", "No active Civil 3D document is available.");
     var database = doc.Database;
 
-    using var documentLock = doc.LockDocument();
+    using var documentLock = write && UndoGroupsEnabled
+      ? doc.LockDocument(DocumentLockMode.Write, UndoGroupCommandName, UndoGroupCommandName, false)
+      : doc.LockDocument();
     using var transaction = database.TransactionManager.StartTransaction();
 
     var result = action(doc, civilDoc, database, transaction);
@@ -192,5 +226,64 @@ public static class CivilExecution
         PluginRuntime.CancelQueuedHostOperation();
       }
     }
+  }
+}
+
+internal static class HostWindows
+{
+  private const uint GwOwner = 4;
+
+  private delegate bool EnumWindowsProc(IntPtr window, IntPtr lParam);
+
+  [DllImport("user32.dll")]
+  private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+  [DllImport("user32.dll")]
+  private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+  [DllImport("user32.dll")]
+  private static extern bool IsWindowVisible(IntPtr window);
+
+  [DllImport("user32.dll")]
+  private static extern bool IsWindowEnabled(IntPtr window);
+
+  [DllImport("user32.dll")]
+  private static extern IntPtr GetWindow(IntPtr window, uint command);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern int GetClassName(IntPtr window, StringBuilder text, int maxCount);
+
+  // A modal dialog disables its owner, so a disabled main window is the signal; palettes and tooltips are owned too but leave it enabled.
+  public static List<string> GetModalDialogTitles()
+  {
+    var titles = new List<string>();
+    try
+    {
+      using var process = Process.GetCurrentProcess();
+      var mainWindow = process.MainWindowHandle;
+      if (mainWindow == IntPtr.Zero || IsWindowEnabled(mainWindow)) return titles;
+      var processId = (uint)process.Id;
+      EnumWindows((window, _) =>
+      {
+        GetWindowThreadProcessId(window, out var owner);
+        if (owner != processId || window == mainWindow || !IsWindowVisible(window) || !IsWindowEnabled(window)) return true;
+        if (GetWindow(window, GwOwner) == IntPtr.Zero) return true;
+        var className = new StringBuilder(256);
+        GetClassName(window, className, className.Capacity);
+        var text = new StringBuilder(512);
+        GetWindowText(window, text, text.Capacity);
+        if (text.Length > 0) titles.Add(text.ToString());
+        else if (className.ToString() == "#32770") titles.Add("(untitled dialog)");
+        return true;
+      }, IntPtr.Zero);
+      if (titles.Count == 0) titles.Add("(main window disabled)");
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or EntryPointNotFoundException)
+    {
+    }
+    return titles;
   }
 }

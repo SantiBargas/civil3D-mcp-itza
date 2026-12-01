@@ -19,7 +19,7 @@ const sizeNetwork = PIPE_DOMAIN_DEFINITION.actions.size_network;
 function mockNetworkAndCatalog(catalogEntry: Record<string, unknown>) {
   sendCommandMock.mockImplementation(async (method: string) => {
     if (method === "getPipeNetwork") {
-      return { name: "Pluvial", partsList: "Lista", pipes: [{ name: "P-1", diameter: 0.4, slope: 1, length: 50 }] };
+      return { name: "Pluvial", partsList: "Lista", pipes: [{ name: "P-1", diameter: 0.4, slope: 0.01, length: 50 }] };
     }
     if (method === "listPipePartsCatalog") {
       return { partsLists: [{ name: "Lista", ...catalogEntry }] };

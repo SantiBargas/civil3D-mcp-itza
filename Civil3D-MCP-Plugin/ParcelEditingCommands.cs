@@ -137,6 +137,90 @@ public static class ParcelEditingCommands
   }
 
   // -------------------------------------------------------------------------
+  // deleteParcel / deleteSite
+  // -------------------------------------------------------------------------
+
+  public static Task<object?> DeleteParcelAsync(JsonObject? parameters)
+  {
+    var siteName = PluginRuntime.GetRequiredString(parameters, "siteName");
+    var parcelName = PluginRuntime.GetRequiredString(parameters, "parcelName");
+
+    // A parcel cannot be erased (eNotApplicable): Civil 3D derives it from its lot lines. Deleting it means erasing
+    // the lot lines only this parcel uses (COM: ParcelLoops → ParcelSegment); shared ones belong to neighbours too.
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var site = FindSiteByName(civilDoc, transaction, siteName);
+      var parcel = FindParcelByName(site, transaction, parcelName, OpenMode.ForRead);
+      var area = parcel.Area;
+
+      var own = SegmentsOf(parcel);
+      var shared = new HashSet<long>();
+      foreach (ObjectId pid in EnumerateParcelIds(site, transaction))
+      {
+        if (pid == parcel.ObjectId) continue;
+        shared.UnionWith(SegmentsOf(CivilObjectUtils.GetRequiredObject<Parcel>(transaction, pid, OpenMode.ForRead)).Keys);
+      }
+      var exclusive = own.Where(entry => !shared.Contains(entry.Key)).ToList();
+      if (exclusive.Count == 0)
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.CONFLICT",
+          $"Every lot line of '{parcelName}' is shared with another parcel, so deleting it would reshape its neighbours. Merge it by removing a shared lot line in Civil 3D instead. Nothing was deleted.");
+
+      foreach (var (_, segment) in exclusive)
+        ((dynamic)segment).Delete();
+
+      return new Dictionary<string, object?>
+      {
+        ["siteName"] = site.Name,
+        ["parcelName"] = parcelName,
+        ["area"] = area,
+        ["deletedLotLines"] = exclusive.Count,
+        ["keptSharedLotLines"] = own.Count - exclusive.Count,
+        ["deleted"] = true,
+        ["note"] = own.Count > exclusive.Count
+          ? "Shared lot lines were kept; the area they enclosed may now merge into a neighbouring parcel."
+          : null,
+      };
+    });
+  }
+
+  public static Task<object?> DeleteSiteAsync(JsonObject? parameters)
+  {
+    var siteName = PluginRuntime.GetRequiredString(parameters, "siteName");
+    var force = PluginRuntime.GetOptionalBool(parameters, "force") ?? false;
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      int parcelCount, alignmentCount;
+      string name;
+      dynamic comDocument;
+      // Closed before the COM call: Site.Erase() (.NET) and AeccSite.Delete() answer "not applicable" while the
+      // site is open in the plugin transaction; the document site collection removes it once nothing holds it.
+      using (var lookup = database.TransactionManager.StartOpenCloseTransaction())
+      {
+        var site = FindSiteByName(civilDoc, lookup, siteName);
+        parcelCount = site.GetParcelIds().Count;
+        alignmentCount = site.GetAlignmentIds().Count;
+        name = site.Name;
+        comDocument = ((dynamic)site.AcadObject).Document;
+        lookup.Commit();
+      }
+      if ((parcelCount > 0 || alignmentCount > 0) && !force)
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.CONFLICT",
+          $"Site '{name}' still holds {parcelCount} parcel(s) and {alignmentCount} alignment(s); deleting it erases them. Pass force: true to delete anyway. Nothing was deleted.");
+      comDocument.Sites.Remove(name);
+      return new Dictionary<string, object?>
+      {
+        ["siteName"] = name,
+        ["erasedParcels"] = parcelCount,
+        ["siteAlignments"] = alignmentCount,
+        ["deleted"] = true,
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // createParcel
   // -------------------------------------------------------------------------
 
@@ -487,6 +571,24 @@ public static class ParcelEditingCommands
       if (string.Equals(site.Name, siteName, StringComparison.OrdinalIgnoreCase)) return site;
     }
     throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"Site '{siteName}' was not found.");
+  }
+
+  // Lot lines of a parcel by COM ObjectID (one entry per segment, even if it appears in several loops).
+  private static Dictionary<long, object> SegmentsOf(Parcel parcel)
+  {
+    var result = new Dictionary<long, object>();
+    dynamic com = parcel.AcadObject;
+    dynamic loops = com.ParcelLoops;
+    for (var l = 0; l < (int)loops.Count; l++)
+    {
+      dynamic loop = loops[l];
+      for (var e = 0; e < (int)loop.Count; e++)
+      {
+        dynamic segment = loop[e].ParcelSegment;
+        result[(long)segment.ObjectID] = segment;
+      }
+    }
+    return result;
   }
 
   private static Parcel FindParcelByName(Site site, Transaction transaction, string parcelName, OpenMode mode)

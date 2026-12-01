@@ -56,6 +56,9 @@ const canonicalPipeInputShape = {
     "add_pressure_fitting",
     "get_pressure_fitting_properties",
     "add_pressure_appurtenance",
+    "connect_pressure_parts",
+    "disconnect_pressure_part",
+    "rename_pressure_part",
   ]),
   name: z.string().optional(),
   networkName: z.string().optional(),
@@ -64,6 +67,7 @@ const canonicalPipeInputShape = {
   fittingName: z.string().optional(),
   targetType: z.enum(["surface", "pipe_network"]).optional(),
   targetName: z.string().optional(),
+  clearance: z.number().nonnegative().optional(),
   partsList: z.string().optional(),
   referenceSurface: z.string().optional(),
   referenceAlignment: z.string().optional(),
@@ -106,6 +110,10 @@ const canonicalPipeInputShape = {
   sourceNetwork: z.string().optional(),
   newPartName: z.string().optional(),
   newDiameter: z.number().optional(),
+  partPort: z.number().int().optional(),
+  pipePort: z.number().int().optional(),
+  port: z.number().int().optional(),
+  newName: z.string().optional(),
   position: OptionalPoint3DSchema.optional(),
   rotation: z.number().optional(),
   onPipeName: z.string().optional(),
@@ -122,6 +130,7 @@ const PipeCheckInterferenceArgsSchema = z.object({
   networkName: z.string(),
   targetType: z.enum(["surface", "pipe_network"]),
   targetName: z.string(),
+  clearance: z.number().nonnegative().optional(),
 });
 const PipeCreateArgsSchema = z.object({
   action: z.literal("create"),
@@ -270,7 +279,7 @@ const PipeSetPressureCoverArgsSchema = z.object({
   minCoverDepth: z.number(),
   maxCoverDepth: z.number().optional(),
 });
-const PipeValidatePressureNetworkArgsSchema = z.object({ action: z.literal("validate_pressure_network"), networkName: z.string() });
+const PipeValidatePressureNetworkArgsSchema = z.object({ action: z.literal("validate_pressure_network"), networkName: z.string(), minCoverDepth: z.number().nonnegative().optional(), maxCoverDepth: z.number().positive().optional() });
 const PipeExportPressureNetworkArgsSchema = z.object({
   action: z.literal("export_pressure_network"),
   networkName: z.string(),
@@ -320,6 +329,26 @@ const PipeAddPressureAppurtenanceArgsSchema = z.object({
   position: OptionalPoint3DSchema,
   rotation: z.number().optional(),
   onPipeName: z.string().optional(),
+});
+const PipeConnectPressurePartsArgsSchema = z.object({
+  action: z.literal("connect_pressure_parts"),
+  networkName: z.string(),
+  partName: z.string(),
+  pipeName: z.string(),
+  partPort: z.number().int().min(0).optional(),
+  pipePort: z.number().int().min(0).max(1).optional(),
+});
+const PipeDisconnectPressurePartArgsSchema = z.object({
+  action: z.literal("disconnect_pressure_part"),
+  networkName: z.string(),
+  partName: z.string(),
+  port: z.number().int().min(0).optional(),
+});
+const PipeRenamePressurePartArgsSchema = z.object({
+  action: z.literal("rename_pressure_part"),
+  networkName: z.string(),
+  partName: z.string(),
+  newName: z.string().min(1),
 });
 
 type PipeNetworkDetail = {
@@ -444,6 +473,7 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
         networkName: args.networkName,
         targetType: args.targetType,
         targetName: args.targetName,
+        clearance: args.clearance,
       })),
     },
     create: {
@@ -641,7 +671,8 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
           }
 
           const resolvedDesignFlow = Number(designFlow);
-          const requiredDiameter = solveRequiredDiameter(resolvedDesignFlow, pipe.slope, Number(args.manningsN));
+          // getPipeNetwork returns Pipe.Slope as a fraction; the solver works in percent (live 11-25: 30 l/s at 1 % chose 450 mm).
+          const requiredDiameter = solveRequiredDiameter(resolvedDesignFlow, pipe.slope * 100, Number(args.manningsN));
           const selectedPart = chooseBestPart(parts, requiredDiameter, resolvedDesignFlow, Number(args.targetVelocityMin), Number(args.targetVelocityMax));
           if (!selectedPart) {
             recommendations.push({ pipeName: pipe.name, currentDiameter: pipe.diameter, status: "skipped", reason: "No catalog part could be parsed into a numeric diameter." });
@@ -684,7 +715,7 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
       capabilities: ["create", "manage", "generate"],
       requiresActiveDrawing: true,
       safeForRetry: false,
-      pluginMethods: ["getPipeNetwork", "listProfiles", "createProfileFromSurface", "profileViewCreate"],
+      pluginMethods: ["getPipeNetwork", "listProfiles", "createProfileFromSurface", "profileViewCreate", "addPipeNetworkToProfileView"],
       execute: async (args) => await withApplicationConnection(async (appClient) => {
         const network = await appClient.sendCommand("getPipeNetwork", { name: args.networkName }) as PipeNetworkDetail;
         const alignmentName = args.alignmentName ?? network.referenceAlignment;
@@ -709,8 +740,12 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
           style: args.style,
           bandSet: args.bandSet,
         });
+        const createdViewName = (profileView as { profileViewName?: string } | null)?.profileViewName ?? args.profileViewName;
+        const pipesInView = createdViewName
+          ? await appClient.sendCommand("addPipeNetworkToProfileView", { networkName: args.networkName, profileViewName: createdViewName, adjustElevationRange: true })
+          : null;
 
-        return { networkName: args.networkName, alignmentName, surfaceName: surfaceName ?? null, profileName, profileView };
+        return { networkName: args.networkName, alignmentName, surfaceName: surfaceName ?? null, profileName, profileView, pipesInView };
       }),
     },
     list_pressure_networks: {
@@ -794,7 +829,7 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
       requiresActiveDrawing: true,
       safeForRetry: true,
       pluginMethods: ["validatePressureNetwork"],
-      execute: async (args) => await withApplicationConnection(async (appClient) => await appClient.sendCommand("validatePressureNetwork", { networkName: args.networkName })),
+      execute: async (args) => await withApplicationConnection(async (appClient) => await appClient.sendCommand("validatePressureNetwork", { networkName: args.networkName, minCoverDepth: args.minCoverDepth, maxCoverDepth: args.maxCoverDepth })),
     },
     export_pressure_network: {
       action: "export_pressure_network",
@@ -910,6 +945,50 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
         onPipeName: args.onPipeName,
       })),
     },
+    connect_pressure_parts: {
+      action: "connect_pressure_parts",
+      inputSchema: PipeConnectPressurePartsArgsSchema,
+      responseSchema: GenericPipeResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["connectPressureParts"],
+      execute: async (args) => await withApplicationConnection(async (appClient) => await appClient.sendCommand("connectPressureParts", {
+        networkName: args.networkName,
+        partName: args.partName,
+        pipeName: args.pipeName,
+        partPort: args.partPort,
+        pipePort: args.pipePort,
+      })),
+    },
+    disconnect_pressure_part: {
+      action: "disconnect_pressure_part",
+      inputSchema: PipeDisconnectPressurePartArgsSchema,
+      responseSchema: GenericPipeResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["disconnectPressurePart"],
+      execute: async (args) => await withApplicationConnection(async (appClient) => await appClient.sendCommand("disconnectPressurePart", {
+        networkName: args.networkName,
+        partName: args.partName,
+        port: args.port,
+      })),
+    },
+    rename_pressure_part: {
+      action: "rename_pressure_part",
+      inputSchema: PipeRenamePressurePartArgsSchema,
+      responseSchema: GenericPipeResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["renamePressurePart"],
+      execute: async (args) => await withApplicationConnection(async (appClient) => await appClient.sendCommand("renamePressurePart", {
+        networkName: args.networkName,
+        partName: args.partName,
+        newName: args.newName,
+      })),
+    },
   },
   exposures: [
     {
@@ -924,6 +1003,7 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
         "assign_pressure_parts_list", "set_pressure_cover", "validate_pressure_network", "export_pressure_network",
         "connect_pressure_networks", "add_pressure_pipe", "get_pressure_pipe_properties", "resize_pressure_pipe",
         "add_pressure_fitting", "get_pressure_fitting_properties", "add_pressure_appurtenance",
+        "connect_pressure_parts", "disconnect_pressure_part", "rename_pressure_part",
       ],
       resolveAction: (rawArgs) => ({ action: String(rawArgs.action ?? ""), args: rawArgs }),
     },
@@ -982,17 +1062,17 @@ export const PIPE_DOMAIN_DEFINITION: DomainToolDefinition = {
       toolName: "civil3d_pipe_network_hgl_calculate",
       displayName: "Civil 3D Pipe Network HGL Calculate",
       description: "Calculates hydraulic grade line and energy grade line values for a gravity pipe network.",
-      inputShape: { networkName: z.string(), tailwaterElevation: z.number().optional(), designFlow: z.number().optional(), manningsN: z.number().positive().optional() },
+      inputShape: { networkName: z.string(), tailwaterElevation: z.number().optional(), designFlow: z.number().optional(), perPipeDesignFlows: z.array(PipeFlowSchema).optional(), manningsN: z.number().positive().optional() },
       supportedActions: ["calculate_hgl"],
-      resolveAction: (rawArgs) => ({ action: "calculate_hgl", args: { action: "calculate_hgl", networkName: rawArgs.networkName, tailwaterElevation: rawArgs.tailwaterElevation, designFlow: rawArgs.designFlow, manningsN: rawArgs.manningsN } }),
+      resolveAction: (rawArgs) => ({ action: "calculate_hgl", args: { action: "calculate_hgl", networkName: rawArgs.networkName, tailwaterElevation: rawArgs.tailwaterElevation, designFlow: rawArgs.designFlow, perPipeDesignFlows: rawArgs.perPipeDesignFlows, manningsN: rawArgs.manningsN } }),
     },
     {
       toolName: "civil3d_pipe_hydraulic_analysis",
       displayName: "Civil 3D Pipe Hydraulic Analysis",
       description: "Runs hydraulic capacity analysis on a gravity pipe network using Manning-based checks.",
-      inputShape: { networkName: z.string(), designFlow: z.number().optional(), manningsN: z.number().positive().optional(), minCoverDepth: z.number().nonnegative().optional(), minVelocity: z.number().nonnegative().optional(), maxVelocity: z.number().positive().optional(), minSlope: z.number().nonnegative().optional() },
+      inputShape: { networkName: z.string(), designFlow: z.number().optional(), perPipeDesignFlows: z.array(PipeFlowSchema).optional(), manningsN: z.number().positive().optional(), minCoverDepth: z.number().nonnegative().optional(), minVelocity: z.number().nonnegative().optional(), maxVelocity: z.number().positive().optional(), minSlope: z.number().nonnegative().optional() },
       supportedActions: ["hydraulic_analysis"],
-      resolveAction: (rawArgs) => ({ action: "hydraulic_analysis", args: { action: "hydraulic_analysis", networkName: rawArgs.networkName, designFlow: rawArgs.designFlow, manningsN: rawArgs.manningsN, minCoverDepth: rawArgs.minCoverDepth, minVelocity: rawArgs.minVelocity, maxVelocity: rawArgs.maxVelocity, minSlope: rawArgs.minSlope } }),
+      resolveAction: (rawArgs) => ({ action: "hydraulic_analysis", args: { action: "hydraulic_analysis", networkName: rawArgs.networkName, designFlow: rawArgs.designFlow, perPipeDesignFlows: rawArgs.perPipeDesignFlows, manningsN: rawArgs.manningsN, minCoverDepth: rawArgs.minCoverDepth, minVelocity: rawArgs.minVelocity, maxVelocity: rawArgs.maxVelocity, minSlope: rawArgs.minSlope } }),
     },
     {
       toolName: "civil3d_pipe_structure_properties",

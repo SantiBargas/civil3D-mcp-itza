@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerApprovalTool } from "./approvalTool.js";
+import { registerBatchTool } from "./batchTool.js";
 import { registerManifestTools } from "./toolManifest.js";
 import { registerMcpResources } from "./mcpResources.js";
 import { registerHelpResources, registerHelpTool } from "./helpTool.js";
@@ -9,6 +10,7 @@ export async function registerTools(server: McpServer) {
   // Add new migrated domains to toolManifest.ts, not here.
   registerManifestTools(server);
   registerApprovalTool(server);
+  registerBatchTool(server);
   registerHelpTool(server);
   registerMcpResources(server);
   registerHelpResources(server);

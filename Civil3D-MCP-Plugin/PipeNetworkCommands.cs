@@ -66,29 +66,257 @@ public static class PipeNetworkCommands
     var targetType = PluginRuntime.GetRequiredString(parameters, "targetType");
     var targetName = PluginRuntime.GetRequiredString(parameters, "targetName");
 
+    // Minimum free distance (drawing units) between outer walls, and pipe top to surface; 0 = only real overlaps.
+    var clearance = PluginRuntime.GetOptionalDouble(parameters, "clearance") ?? 0.0;
+    if (clearance < 0) throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "clearance must be >= 0.");
+
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      _ = FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var source = FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var sourcePipes = ReadInterferencePipes(source, transaction);
+      var conflicts = new List<Dictionary<string, object?>>();
+
       if (string.Equals(targetType, "surface", StringComparison.OrdinalIgnoreCase))
       {
-        _ = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, targetName, OpenMode.ForRead);
+        var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, targetName, OpenMode.ForRead);
+        foreach (var pipe in sourcePipes)
+        {
+          var length = pipe.Start.DistanceTo(pipe.End);
+          var samples = Math.Max(2, (int)Math.Ceiling(length) + 1);
+          double? worst = null;
+          Point3d worstPoint = pipe.Start;
+          for (var i = 0; i < samples; i++)
+          {
+            var point = pipe.Start + (pipe.End - pipe.Start) * (i / (double)(samples - 1));
+            double ground;
+            try { ground = surface.FindElevationAtXY(point.X, point.Y); }
+            catch { continue; }
+            var cover = ground - (point.Z + pipe.Radius);
+            if (worst is null || cover < worst) { worst = cover; worstPoint = point; }
+          }
+          if (worst is double w && w < clearance)
+            conflicts.Add(InterferenceItem("pipe_surface", pipe.Name, targetName, worstPoint, w));
+        }
       }
       else if (string.Equals(targetType, "pipe_network", StringComparison.OrdinalIgnoreCase))
       {
-        _ = FindPipeNetworkByName(civilDoc, transaction, targetName, OpenMode.ForRead);
+        var target = FindPipeNetworkByName(civilDoc, transaction, targetName, OpenMode.ForRead);
+        var sameNetwork = target.ObjectId == source.ObjectId;
+        var targetPipes = sameNetwork ? sourcePipes : ReadInterferencePipes(target, transaction);
+        var sourceStructures = ReadInterferenceStructures(source, transaction);
+        var targetStructures = sameNetwork ? sourceStructures : ReadInterferenceStructures(target, transaction);
+
+        for (var i = 0; i < sourcePipes.Count; i++)
+        {
+          var a = sourcePipes[i];
+          for (var j = sameNetwork ? i + 1 : 0; j < targetPipes.Count; j++)
+          {
+            var b = targetPipes[j];
+            if (sameNetwork && SharesStructure(a, b)) continue;
+            var (distance, point) = SegmentDistance(a.Start, a.End, b.Start, b.End);
+            var gap = distance - a.Radius - b.Radius;
+            if (gap < clearance)
+              conflicts.Add(InterferenceItem("pipe_pipe", a.Name, b.Name, point, gap));
+          }
+          foreach (var s in targetStructures)
+          {
+            if (a.StartStructureId == s.Id || a.EndStructureId == s.Id) continue;
+            if (PipeStructureGap(a, s) is var (gap, point) && gap < clearance)
+              conflicts.Add(InterferenceItem("pipe_structure", a.Name, s.Name, point, gap));
+          }
+        }
+        if (!sameNetwork)
+        {
+          foreach (var s in sourceStructures)
+            foreach (var b in targetPipes)
+              if (PipeStructureGap(b, s) is var (gap, point) && gap < clearance)
+                conflicts.Add(InterferenceItem("structure_pipe", s.Name, b.Name, point, gap));
+        }
       }
       else
       {
-        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Unsupported targetType '{targetType}'.");
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Unsupported targetType '{targetType}'. Use 'pipe_network' or 'surface'.");
       }
 
       return new Dictionary<string, object?>
       {
-        ["interferences"] = Array.Empty<object>(),
-        ["totalConflicts"] = 0,
+        ["networkName"] = networkName,
+        ["targetType"] = targetType,
+        ["targetName"] = targetName,
+        ["clearance"] = clearance,
+        ["checkedPipes"] = sourcePipes.Count,
+        ["interferences"] = conflicts.OrderBy(c => (double)c["gap"]!).ToList(),
+        ["totalConflicts"] = conflicts.Count,
+        ["method"] = targetType.Equals("surface", StringComparison.OrdinalIgnoreCase)
+          ? "Pipe crown (centerline + outer radius) sampled every ~1 m against the surface; gap = surface - crown."
+          : "Pipes as straight cylinders (outer diameter), structures as vertical cylinders from sump to rim; gap = clear distance (negative = overlap).",
       };
     });
   }
+
+  public static Task<object?> AddPipeNetworkToProfileViewAsync(JsonObject? parameters)
+  {
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    var profileViewName = PluginRuntime.GetRequiredString(parameters, "profileViewName");
+    var adjustElevationRange = PluginRuntime.GetOptionalBool(parameters, "adjustElevationRange") ?? true;
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var view = ProfileEditCommands.FindProfileViewByName(civilDoc, transaction, profileViewName);
+      var pipes = new List<string>();
+      var structures = new List<string>();
+      var minZ = double.MaxValue;
+      var maxZ = double.MinValue;
+
+      foreach (ObjectId id in network.GetPipeIds())
+      {
+        var pipe = CivilObjectUtils.GetRequiredObject<Pipe>(transaction, id, OpenMode.ForWrite);
+        if (!pipe.GetProfileViewsDisplayingMe().Contains(view.ObjectId))
+          pipe.AddToProfileView(view.ObjectId);
+        pipes.Add(pipe.Name);
+        var rise = InnerRise(pipe) / 2.0;
+        minZ = Math.Min(minZ, Math.Min(pipe.StartPoint.Z, pipe.EndPoint.Z) - rise);
+        maxZ = Math.Max(maxZ, Math.Max(pipe.StartPoint.Z, pipe.EndPoint.Z) + rise);
+      }
+      foreach (ObjectId id in network.GetStructureIds())
+      {
+        var structure = CivilObjectUtils.GetRequiredObject<Structure>(transaction, id, OpenMode.ForWrite);
+        if (!structure.GetProfileViewsDisplayingMe().Contains(view.ObjectId))
+          structure.AddToProfileView(view.ObjectId);
+        structures.Add(structure.Name);
+        minZ = Math.Min(minZ, structure.SumpElevation);
+        maxZ = Math.Max(maxZ, structure.RimElevation);
+      }
+
+      var rangeChanged = false;
+      if (adjustElevationRange && minZ < double.MaxValue)
+      {
+        var viewForWrite = CivilObjectUtils.GetRequiredObject<ProfileView>(transaction, view.ObjectId, OpenMode.ForWrite);
+        var currentMin = viewForWrite.ElevationMin;
+        var currentMax = viewForWrite.ElevationMax;
+        if (minZ < currentMin || maxZ > currentMax)
+        {
+          var newMin = Math.Floor(Math.Min(currentMin, minZ - 0.5));
+          var newMax = Math.Ceiling(Math.Max(currentMax, maxZ));
+          viewForWrite.ElevationRangeMode = ElevationRangeType.UserSpecified;
+          viewForWrite.ElevationMin = newMin;
+          viewForWrite.ElevationMax = newMax;
+          rangeChanged = true;
+        }
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["profileViewName"] = view.Name,
+        ["pipes"] = pipes,
+        ["structures"] = structures,
+        ["elevationRangeChanged"] = rangeChanged,
+        ["elevationMin"] = Math.Round(CivilObjectUtils.GetRequiredObject<ProfileView>(transaction, view.ObjectId, OpenMode.ForRead).ElevationMin, 3),
+        ["elevationMax"] = Math.Round(CivilObjectUtils.GetRequiredObject<ProfileView>(transaction, view.ObjectId, OpenMode.ForRead).ElevationMax, 3),
+      };
+    });
+  }
+
+  private sealed record InterferencePipe(string Name, Point3d Start, Point3d End, double Radius, ObjectId StartStructureId, ObjectId EndStructureId);
+
+  private sealed record InterferenceStructure(ObjectId Id, string Name, Point3d Location, double Radius, double Bottom, double Top);
+
+  private static List<InterferencePipe> ReadInterferencePipes(Network network, Transaction transaction)
+  {
+    var result = new List<InterferencePipe>();
+    foreach (ObjectId id in network.GetPipeIds())
+    {
+      var pipe = CivilObjectUtils.GetRequiredObject<Pipe>(transaction, id, OpenMode.ForRead);
+      var size = Math.Max(pipe.OuterDiameterOrWidth, pipe.OuterHeight);
+      if (size <= 0) size = pipe.InnerDiameterOrWidth;
+      result.Add(new InterferencePipe(CivilObjectUtils.GetName(pipe) ?? CivilObjectUtils.GetHandle(pipe), pipe.StartPoint, pipe.EndPoint, size / 2.0, pipe.StartStructureId, pipe.EndStructureId));
+    }
+    return result;
+  }
+
+  private static List<InterferenceStructure> ReadInterferenceStructures(Network network, Transaction transaction)
+  {
+    var result = new List<InterferenceStructure>();
+    foreach (ObjectId id in network.GetStructureIds())
+    {
+      var structure = CivilObjectUtils.GetRequiredObject<Structure>(transaction, id, OpenMode.ForRead);
+      if (structure.PartType.ToString().Contains("Null", StringComparison.OrdinalIgnoreCase)) continue;
+      double radius;
+      try
+      {
+        var isBox = structure.BoundingShape.ToString().Contains("Box", StringComparison.OrdinalIgnoreCase);
+        radius = (isBox ? Math.Max(structure.DiameterOrWidth, structure.Length) : structure.DiameterOrWidth) / 2.0;
+      }
+      catch (InvalidOperationException)
+      {
+        continue;
+      }
+      if (radius <= 0) continue;
+      result.Add(new InterferenceStructure(id, CivilObjectUtils.GetName(structure) ?? CivilObjectUtils.GetHandle(structure), structure.Location, radius,
+        Math.Min(structure.SumpElevation, structure.RimElevation), Math.Max(structure.SumpElevation, structure.RimElevation)));
+    }
+    return result;
+  }
+
+  private static bool SharesStructure(InterferencePipe a, InterferencePipe b)
+  {
+    bool Same(ObjectId x, ObjectId y) => !x.IsNull && x == y;
+    return Same(a.StartStructureId, b.StartStructureId) || Same(a.StartStructureId, b.EndStructureId)
+      || Same(a.EndStructureId, b.StartStructureId) || Same(a.EndStructureId, b.EndStructureId);
+  }
+
+  private static (double Gap, Point3d Point)? PipeStructureGap(InterferencePipe pipe, InterferenceStructure structure)
+  {
+    var dx = pipe.End.X - pipe.Start.X;
+    var dy = pipe.End.Y - pipe.Start.Y;
+    var len2 = dx * dx + dy * dy;
+    var t = len2 <= 1e-12 ? 0.0 : Math.Clamp(((structure.Location.X - pipe.Start.X) * dx + (structure.Location.Y - pipe.Start.Y) * dy) / len2, 0.0, 1.0);
+    var point = pipe.Start + (pipe.End - pipe.Start) * t;
+    if (point.Z + pipe.Radius < structure.Bottom || point.Z - pipe.Radius > structure.Top) return null;
+    var horizontal = Math.Sqrt(Math.Pow(point.X - structure.Location.X, 2) + Math.Pow(point.Y - structure.Location.Y, 2));
+    return (horizontal - structure.Radius - pipe.Radius, point);
+  }
+
+  private static (double Distance, Point3d Point) SegmentDistance(Point3d p1, Point3d q1, Point3d p2, Point3d q2)
+  {
+    var d1 = q1 - p1;
+    var d2 = q2 - p2;
+    var r = p1 - p2;
+    var a = d1.DotProduct(d1);
+    var e = d2.DotProduct(d2);
+    var f = d2.DotProduct(r);
+    double s, t;
+    if (a <= 1e-12 && e <= 1e-12) { s = 0; t = 0; }
+    else if (a <= 1e-12) { s = 0; t = Math.Clamp(f / e, 0, 1); }
+    else
+    {
+      var c = d1.DotProduct(r);
+      if (e <= 1e-12) { t = 0; s = Math.Clamp(-c / a, 0, 1); }
+      else
+      {
+        var b = d1.DotProduct(d2);
+        var denom = a * e - b * b;
+        s = denom > 1e-12 ? Math.Clamp((b * f - c * e) / denom, 0, 1) : 0;
+        t = (b * s + f) / e;
+        if (t < 0) { t = 0; s = Math.Clamp(-c / a, 0, 1); }
+        else if (t > 1) { t = 1; s = Math.Clamp((b - c) / a, 0, 1); }
+      }
+    }
+    var c1 = p1 + d1 * s;
+    var c2 = p2 + d2 * t;
+    return (c1.DistanceTo(c2), new Point3d((c1.X + c2.X) / 2, (c1.Y + c2.Y) / 2, (c1.Z + c2.Z) / 2));
+  }
+
+  private static Dictionary<string, object?> InterferenceItem(string type, string source, string target, Point3d point, double gap) => new()
+  {
+    ["type"] = type,
+    ["source"] = source,
+    ["target"] = target,
+    ["gap"] = Math.Round(gap, 3),
+    ["location"] = new Dictionary<string, object?> { ["x"] = Math.Round(point.X, 3), ["y"] = Math.Round(point.Y, 3), ["z"] = Math.Round(point.Z, 3) },
+  };
 
   public static Task<object?> CreatePipeNetworkAsync(JsonObject? parameters)
   {
@@ -229,7 +457,9 @@ public static class PipeNetworkCommands
         pipe.SwapPartFamilyAndSize(part.FamilyId, part.SizeId);
       }
 
-      if (newDiameter.HasValue)
+      // The catalog part already fixes the size; an exact resize to its nominal (parsed from the name) does not match the
+      // inner diameter and throws "not valid due to the current state" (size_network sends both, live 11-26).
+      if (newDiameter.HasValue && string.IsNullOrWhiteSpace(newPartName))
       {
         pipe.ResizeByInnerDiameterOrWidth(newDiameter.Value, useClosestSize: false);
       }
@@ -261,7 +491,7 @@ public static class PipeNetworkCommands
     {
       var network = FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForWrite);
       var createdStructures = new Dictionary<string, ObjectId>(StringComparer.OrdinalIgnoreCase);
-      var structureResults = new List<Dictionary<string, object?>>();
+      var createdStructureOrder = new List<ObjectId>();
       var pipeResults = new List<Dictionary<string, object?>>();
 
       for (var index = 0; index < structureItems.Count; index++)
@@ -280,7 +510,7 @@ public static class PipeNetworkCommands
           if (!string.IsNullOrWhiteSpace(name))
             structure.Name = name!;
           createdStructures[structure.Name] = structureId;
-          structureResults.Add(ToStructureData(structure, transaction));
+          createdStructureOrder.Add(structureId);
         }
         catch (Exception exception) when (exception is not JsonRpcDispatchException)
         {
@@ -333,6 +563,11 @@ public static class PipeNetworkCommands
           throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"pipes[{index}] failed: {exception.Message} Nothing was added.");
         }
       }
+
+      // Serialized after the pipes so connectedPipes and the sump Civil 3D adjusts on connection are current.
+      var structureResults = createdStructureOrder
+        .Select(id => ToStructureData(CivilObjectUtils.GetRequiredObject<Structure>(transaction, id, OpenMode.ForRead), transaction))
+        .ToList();
 
       return new Dictionary<string, object?>
       {
@@ -536,7 +771,7 @@ public static class PipeNetworkCommands
     }
   }
 
-  private static Network FindPipeNetworkByName(object civilDoc, Transaction transaction, string name, OpenMode openMode)
+  internal static Network FindPipeNetworkByName(object civilDoc, Transaction transaction, string name, OpenMode openMode)
   {
     foreach (var network in EnumeratePipeNetworks(civilDoc, transaction, openMode))
     {
@@ -563,7 +798,7 @@ public static class PipeNetworkCommands
     throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"Pipe '{pipeName}' was not found in network '{CivilObjectUtils.GetName(network)}'.");
   }
 
-  private static Structure FindStructureByName(Network network, Transaction transaction, string structureName, OpenMode openMode)
+  internal static Structure FindStructureByName(Network network, Transaction transaction, string structureName, OpenMode openMode)
   {
     foreach (ObjectId objectId in network.GetStructureIds())
     {
@@ -638,10 +873,15 @@ public static class PipeNetworkCommands
       ["material"] = pipe.Material,
       ["centerlineStartElevation"] = pipe.StartPoint.Z,
       ["centerlineEndElevation"] = pipe.EndPoint.Z,
-      ["invertIn"] = null,
-      ["invertOut"] = null,
-      ["invertNote"] = "The Civil 3D 2026 managed Pipe API does not expose endpoint invert elevations directly; centerline elevations are returned instead.",
+      ["invertIn"] = Math.Round(pipe.StartPoint.Z - InnerRise(pipe) / 2.0, 4),
+      ["invertOut"] = Math.Round(pipe.EndPoint.Z - InnerRise(pipe) / 2.0, 4),
     };
+  }
+
+  private static double InnerRise(Pipe pipe)
+  {
+    var height = pipe.InnerHeight;
+    return height > 0 ? height : pipe.InnerDiameterOrWidth;
   }
 
   private static Dictionary<string, object?> ToStructureData(Structure structure, Transaction transaction)
@@ -655,8 +895,10 @@ public static class PipeNetworkCommands
       ["name"] = structure.Name,
       ["handle"] = CivilObjectUtils.GetHandle(structure),
       ["type"] = structure.PartType.ToString(),
-      ["rimElevation"] = structure.RimElevation,
-      ["sumpElevation"] = structure.SumpElevation,
+      // Headwalls (StructInletOutlet) have a top but no sump (Civil 3D returns leftovers such as -0.88); null
+      // structures have neither.
+      ["rimElevation"] = structure.PartType == PartType.StructNull ? null : structure.RimElevation,
+      ["sumpElevation"] = structure.PartType is PartType.StructNull or PartType.StructInletOutlet ? null : structure.SumpElevation,
       ["x"] = structure.Location.X,
       ["y"] = structure.Location.Y,
       ["connectedPipes"] = connectedPipeIds.Select(objectId => ResolveObjectName(transaction, objectId) ?? objectId.Handle.ToString()).ToList(),

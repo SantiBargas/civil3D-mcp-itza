@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { withApplicationConnection } from "../../utils/ConnectionManager.js";
 import type { DomainToolDefinition } from "../domainRuntime.js";
+import { applyParamAliases } from "../paramAliases.js";
+import { XyPointSchema } from "../xyPoint.js";
 
 const GenericParcelResponseSchema = z.object({}).passthrough();
 
@@ -53,15 +55,18 @@ const canonicalParcelInputShape = {
     "edit",
     "lot_line_adjust",
     "report",
+    "delete",
+    "delete_site",
   ]),
   siteName: z.string().optional(),
+  force: z.boolean().optional(),
   parcelName: z.string().optional(),
   name: z.string().optional(),
   sourceHandle: z.string().optional(),
-  points: z.array(z.tuple([z.number(), z.number()])).optional(),
+  points: z.array(XyPointSchema).optional(),
   parcels: z.array(z.object({
     name: z.string().optional(),
-    points: z.array(z.tuple([z.number(), z.number()])).min(3),
+    points: z.array(XyPointSchema).min(3),
     style: z.string().optional(),
     areaLabelStyle: z.string().optional(),
   })).optional(),
@@ -99,12 +104,25 @@ const ParcelGetArgsSchema = z.object({
   parcelName: z.string(),
 });
 
+const ParcelDeleteArgsSchema = z.object({
+  action: z.literal("delete"),
+  siteName: z.string().min(1),
+  parcelName: z.string().min(1),
+});
+
+const ParcelDeleteSiteArgsSchema = z.object({
+  action: z.literal("delete_site"),
+  siteName: z.string().min(1),
+  // Deleting a site erases its parcels and sited alignments: refused unless force.
+  force: z.boolean().optional(),
+});
+
 const ParcelCreateArgsSchema = z.object({
   action: z.literal("create"),
   siteName: z.string(),
   name: z.string().optional(),
   sourceHandle: z.string().optional(),
-  points: z.array(z.tuple([z.number(), z.number()])).min(3).optional(),
+  points: z.array(XyPointSchema).min(3).optional(),
   style: z.string().optional(),
   areaLabelStyle: z.string().optional(),
 });
@@ -116,7 +134,7 @@ const ParcelCreateManyArgsSchema = z.object({
   siteName: z.string(),
   parcels: z.array(z.object({
     name: z.string().optional(),
-    points: z.array(z.tuple([z.number(), z.number()])).min(3),
+    points: z.array(XyPointSchema).min(3),
     style: z.string().optional(),
     areaLabelStyle: z.string().optional(),
   })).min(1).max(MAX_BATCH_PARCELS),
@@ -188,6 +206,30 @@ export const PARCEL_DOMAIN_DEFINITION: DomainToolDefinition = {
       pluginMethods: ["listParcels"],
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("listParcels", { siteName: args.siteName }),
+      ),
+    },
+    delete: {
+      action: "delete",
+      inputSchema: ParcelDeleteArgsSchema,
+      responseSchema: GenericParcelResponseSchema,
+      capabilities: ["delete"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["deleteParcel"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("deleteParcel", { siteName: args.siteName, parcelName: args.parcelName }),
+      ),
+    },
+    delete_site: {
+      action: "delete_site",
+      inputSchema: ParcelDeleteSiteArgsSchema,
+      responseSchema: GenericParcelResponseSchema,
+      capabilities: ["delete"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["deleteSite"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("deleteSite", { siteName: args.siteName, force: args.force ?? false }),
       ),
     },
     get: {
@@ -308,10 +350,10 @@ export const PARCEL_DOMAIN_DEFINITION: DomainToolDefinition = {
       displayName: "Civil 3D Parcel",
       description: "Reads, creates, edits, adjusts, and reports Civil 3D parcel and site data through a single domain tool.",
       inputShape: canonicalParcelInputShape,
-      supportedActions: ["list_sites", "create_site", "list", "get", "create", "create_many", "edit", "lot_line_adjust", "report"],
+      supportedActions: ["list_sites", "create_site", "list", "get", "create", "create_many", "edit", "lot_line_adjust", "report", "delete", "delete_site"],
       resolveAction: (rawArgs) => ({
         action: String(rawArgs.action ?? ""),
-        args: rawArgs,
+        args: applyParamAliases(rawArgs, { create_site: [["name", "siteName"]], delete_site: [["name", "siteName"]] }),
       }),
     },
     {
@@ -322,7 +364,7 @@ export const PARCEL_DOMAIN_DEFINITION: DomainToolDefinition = {
         siteName: z.string(),
         name: z.string().optional(),
         sourceHandle: z.string().optional(),
-        points: z.array(z.tuple([z.number(), z.number()])).min(3).optional(),
+        points: z.array(XyPointSchema).min(3).optional(),
         style: z.string().optional(),
         areaLabelStyle: z.string().optional(),
       },

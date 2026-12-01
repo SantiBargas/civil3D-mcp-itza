@@ -186,10 +186,60 @@ public static class PressureNetworkCommands
 
   public static Task<object?> ValidatePressureNetworkAsync(JsonObject? parameters)
   {
-    _ = PluginRuntime.GetRequiredString(parameters, "networkName");
-    throw new JsonRpcDispatchException(
-      "CIVIL3D.API_ERROR",
-      "Pressure-network validation requires explicit cover criteria and typed connection checks. The previous implementation treated missing criteria as zero and could return a false valid result; no validation result was produced.");
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    // No default cover: a missing criterion must not turn into a false "valid" (the reason the old stub refused).
+    var minCover = PluginRuntime.GetOptionalDouble(parameters, "minCoverDepth");
+    var maxCover = PluginRuntime.GetOptionalDouble(parameters, "maxCoverDepth");
+
+    return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var errors = new List<Dictionary<string, object?>>();
+      var warnings = new List<Dictionary<string, object?>>();
+      void Issue(List<Dictionary<string, object?>> list, string part, string check, string message) =>
+        list.Add(new Dictionary<string, object?> { ["part"] = part, ["check"] = check, ["message"] = message });
+
+      var parts = AllPressurePartIds(network).Select(id => CivilObjectUtils.GetRequiredObject<PressurePart>(transaction, id, OpenMode.ForRead)).ToList();
+      var openEnds = 0;
+      foreach (var part in parts)
+      {
+        var ports = ReadConnections(part);
+        var connected = ports.Count(port => !port.ConnectedId.IsNull);
+        if (ports.Count > 0 && connected == 0)
+          Issue(errors, part.Name, "isolated", $"'{part.Name}' is not connected to anything.");
+        foreach (var port in ports.Where(port => port.ConnectedId.IsNull))
+        {
+          openEnds++;
+          // A pipe end is a legitimate network extremity; an open fitting/appurtenance port usually is a missing pipe.
+          if (part is PressurePipe)
+            Issue(warnings, part.Name, "open_end", $"'{part.Name}' {(port.Index == 0 ? "start" : "end")} is open (network end, or a missing connection).");
+          else
+            Issue(errors, part.Name, "open_port", $"'{part.Name}' port {port.Index} is open: connect a pipe or cap it.");
+        }
+
+        if (part is PressurePipe pipe && (minCover.HasValue || maxCover.HasValue))
+        {
+          var cover = GetAnyDouble(pipe, "MinimumCover", "CoverDepth", "Cover", "MinCover");
+          if (!cover.HasValue)
+            Issue(warnings, pipe.Name, "cover", $"'{pipe.Name}' has no cover value (no reference surface?).");
+          else if (minCover.HasValue && cover.Value < minCover.Value - 1e-6)
+            Issue(errors, pipe.Name, "cover", $"'{pipe.Name}' cover {cover.Value:0.###} < minimum {minCover.Value:0.###}.");
+          else if (maxCover.HasValue && cover.Value > maxCover.Value + 1e-6)
+            Issue(errors, pipe.Name, "cover", $"'{pipe.Name}' cover {cover.Value:0.###} > maximum {maxCover.Value:0.###}.");
+        }
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["valid"] = errors.Count == 0,
+        ["partCount"] = parts.Count,
+        ["openEnds"] = openEnds,
+        ["coverChecked"] = minCover.HasValue || maxCover.HasValue,
+        ["errors"] = errors,
+        ["warnings"] = warnings,
+      };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -285,7 +335,9 @@ public static class PressureNetworkCommands
     {
       var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
       var pipe = FindPressureComponentByName(network, transaction, pipeName, "GetPipeIds", "PipeIds", "Pipes");
-      return ToPressurePipeData(pipe);
+      var data = ToPressurePipeData(pipe);
+      data["connections"] = DescribeConnections((PressurePart)pipe, transaction);
+      return data;
     });
   }
 
@@ -300,9 +352,222 @@ public static class PressureNetworkCommands
     var newPartName = PluginRuntime.GetRequiredString(parameters, "newPartName");
     var newDiameter = PluginRuntime.GetOptionalDouble(parameters, "newDiameter");
 
-    throw new JsonRpcDispatchException(
-      "CIVIL3D.API_ERROR",
-      "Civil 3D 2026 PressurePipe does not expose a managed resize or part-swap method. No diameter or catalog part was changed.");
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = (PressurePipeNetwork)FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var pipe = (PressurePipe)FindPressureComponentByName(network, transaction, pipeName, "GetPipeIds", "PipeIds", "Pipes");
+      var before = ToPressurePipeData(pipe);
+      var size = FindPressurePart(transaction, network.PartsListId, newPartName, PressurePartType.PressurePipe);
+      pipe.UpgradeOpen();
+      try
+      {
+        pipe.SwapPartSize(size);
+      }
+      catch (Exception exception)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Swapping '{pipeName}' to '{newPartName}' failed: {exception.Message} The pipe was not changed.");
+      }
+      var after = ToPressurePipeData(pipe);
+      if (newDiameter.HasValue && after["diameter"] is double actual && Math.Abs(actual - newDiameter.Value) > 1.0e-6)
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Catalog part '{newPartName}' has diameter {actual}, not the requested {newDiameter.Value}. The pipe was not changed.");
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["before"] = before,
+        ["pipe"] = after,
+        ["resized"] = true,
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // connect / disconnect / rename pressure parts
+  // -------------------------------------------------------------------------
+
+  // Connects one port of a pipe, fitting or appurtenance to one end of a pipe. Ports left out are chosen by
+  // proximity: the part's first open port nearest the pipe, and the pipe end (0 start, 1 end) nearest that port.
+  public static Task<object?> ConnectPressurePartsAsync(JsonObject? parameters)
+  {
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    var partName = PluginRuntime.GetRequiredString(parameters, "partName");
+    var pipeName = PluginRuntime.GetRequiredString(parameters, "pipeName");
+    var partPort = PluginRuntime.GetOptionalInt(parameters, "partPort");
+    var pipePort = PluginRuntime.GetOptionalInt(parameters, "pipePort");
+    if (string.Equals(partName, pipeName, StringComparison.OrdinalIgnoreCase))
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "partName and pipeName are the same part; a part cannot connect to itself.");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var part = FindAnyPressurePart(network, transaction, partName);
+      var pipe = (PressurePipe)FindPressureComponentByName(network, transaction, pipeName, "GetPipeIds", "PipeIds", "Pipes");
+      var partPorts = ReadConnections(part);
+      var pipePorts = ReadConnections(pipe);
+
+      var chosenPartPort = partPort ?? NearestOpenPort(partPorts, pipePorts.Select(port => port.Position), part.Name);
+      CheckPort(partPorts, chosenPartPort, part.Name);
+      var chosenPipePort = pipePort ?? NearestOpenPort(pipePorts, new[] { partPorts[chosenPartPort].Position }, pipe.Name);
+      CheckPort(pipePorts, chosenPipePort, pipe.Name);
+      var gap = partPorts[chosenPartPort].Position.DistanceTo(pipePorts[chosenPipePort].Position);
+
+      part.UpgradeOpen();
+      try
+      {
+        part.ConnectToPipe(chosenPartPort, pipe.ObjectId, chosenPipePort);
+      }
+      catch (Exception exception)
+      {
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.API_ERROR",
+          $"Connecting '{part.Name}' port {chosenPartPort} to '{pipe.Name}' port {chosenPipePort} failed: {exception.Message} Nothing was connected.");
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["part"] = part.Name,
+        ["partPort"] = chosenPartPort,
+        ["pipe"] = pipe.Name,
+        ["pipePort"] = chosenPipePort,
+        ["pipeEnd"] = chosenPipePort == 0 ? "start" : "end",
+        ["gapBefore"] = Math.Round(gap, 4),
+        ["connections"] = DescribeConnections(part, transaction),
+        ["connected"] = true,
+      };
+    });
+  }
+
+  public static Task<object?> DisconnectPressurePartAsync(JsonObject? parameters)
+  {
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    var partName = PluginRuntime.GetRequiredString(parameters, "partName");
+    var port = PluginRuntime.GetOptionalInt(parameters, "port");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var part = FindAnyPressurePart(network, transaction, partName);
+      var ports = ReadConnections(part);
+      var targets = port.HasValue ? new List<int> { port.Value } : ports.Where(entry => !entry.ConnectedId.IsNull).Select(entry => entry.Index).ToList();
+      foreach (var index in targets)
+        if (index < 0 || index >= ports.Count)
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"'{part.Name}' has ports 0..{ports.Count - 1}; port {index} does not exist. Nothing was disconnected.");
+
+      part.UpgradeOpen();
+      var disconnected = new List<int>();
+      foreach (var index in targets)
+      {
+        if (ports[index].ConnectedId.IsNull) continue;
+        part.DisconnectAt(index);
+        disconnected.Add(index);
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["part"] = part.Name,
+        ["disconnectedPorts"] = disconnected,
+        ["connections"] = DescribeConnections(part, transaction),
+      };
+    });
+  }
+
+  public static Task<object?> RenamePressurePartAsync(JsonObject? parameters)
+  {
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    var partName = PluginRuntime.GetRequiredString(parameters, "partName");
+    var newName = PluginRuntime.GetRequiredString(parameters, "newName").Trim();
+    if (newName.Length == 0)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "newName cannot be empty.");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+      var part = FindAnyPressurePart(network, transaction, partName);
+      var clash = AllPressurePartIds(network)
+        .Where(id => id != part.ObjectId)
+        .Select(id => CivilObjectUtils.GetName(transaction.GetObject(id, OpenMode.ForRead)))
+        .FirstOrDefault(name => string.Equals(name, newName, StringComparison.OrdinalIgnoreCase));
+      if (clash != null)
+        throw new JsonRpcDispatchException("CIVIL3D.CONFLICT", $"Network '{networkName}' already has a part named '{clash}'. Nothing was renamed.");
+
+      var oldName = part.Name;
+      part.UpgradeOpen();
+      // PressurePart re-declares Name read-only; the setter lives on the Civil Entity base.
+      ((Autodesk.Civil.DatabaseServices.Entity)part).Name = newName;
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = networkName,
+        ["oldName"] = oldName,
+        ["name"] = part.Name,
+        ["renamed"] = true,
+      };
+    });
+  }
+
+  private sealed record PortInfo(int Index, Point3d Position, ObjectId ConnectedId, int ConnectedIndex);
+
+  private static List<PortInfo> ReadConnections(PressurePart part)
+  {
+    var ports = new List<PortInfo>();
+    for (var index = 0; index < part.ConnectionCount; index++)
+    {
+      using var connection = part.GetConnectionAt(index);
+      var position = connection.Position;
+      // An open pipe port reports a meaningless position (seen 11 km off); its ends are port 0 = start, 1 = end.
+      if (part is PressurePipe && index < 2)
+        position = GetPointProperty(part, index == 0 ? "StartPoint" : "EndPoint") ?? position;
+      ports.Add(new PortInfo(index, position, connection.ConnectedId, connection.ConnectedIndex));
+    }
+    return ports;
+  }
+
+  private static List<Dictionary<string, object?>> DescribeConnections(PressurePart part, Transaction transaction) =>
+    ReadConnections(part).Select(port => new Dictionary<string, object?>
+    {
+      ["port"] = port.Index,
+      ["position"] = new Dictionary<string, object?> { ["x"] = port.Position.X, ["y"] = port.Position.Y, ["z"] = port.Position.Z },
+      ["connectedTo"] = port.ConnectedId.IsNull ? null : ResolveObjectName(transaction, port.ConnectedId),
+      ["connectedPort"] = port.ConnectedId.IsNull ? null : port.ConnectedIndex,
+    }).ToList();
+
+  private static int NearestOpenPort(List<PortInfo> ports, IEnumerable<Point3d> targets, string partName)
+  {
+    var targetList = targets.ToList();
+    var open = ports.Where(port => port.ConnectedId.IsNull).ToList();
+    if (open.Count == 0)
+      throw new JsonRpcDispatchException(
+        "CIVIL3D.INVALID_INPUT",
+        $"Every port of '{partName}' is already connected; disconnect one first (pressure disconnect) or pass the port. Nothing was connected.");
+    double Distance(PortInfo port) => targetList.Count == 0 ? 0 : targetList.Min(target => port.Position.DistanceTo(target));
+    var nearest = open.Min(Distance);
+    // Near-ties go to the lowest port: on a tee, the run (0/1) wins over the branch (2) when all sit a few mm apart.
+    return open.Where(port => Distance(port) <= nearest * 1.1 + 1e-3).Min(port => port.Index);
+  }
+
+  private static void CheckPort(List<PortInfo> ports, int index, string partName)
+  {
+    if (index < 0 || index >= ports.Count)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"'{partName}' has ports 0..{ports.Count - 1}; port {index} does not exist. Nothing was connected.");
+  }
+
+  private static IEnumerable<ObjectId> AllPressurePartIds(AcDbObject network) =>
+    GetChildObjectIds(network, "GetPipeIds", "PipeIds", "Pipes")
+      .Concat(GetChildObjectIds(network, "GetFittingIds", "FittingIds", "Fittings"))
+      .Concat(GetChildObjectIds(network, "GetAppurtenanceIds", "AppurtenanceIds", "Appurtenances"));
+
+  private static PressurePart FindAnyPressurePart(AcDbObject network, Transaction transaction, string partName)
+  {
+    var names = new List<string>();
+    foreach (var id in AllPressurePartIds(network))
+    {
+      var part = CivilObjectUtils.GetRequiredObject<PressurePart>(transaction, id, OpenMode.ForRead);
+      if (string.Equals(part.Name, partName, StringComparison.OrdinalIgnoreCase)) return part;
+      names.Add(part.Name);
+    }
+    throw ResponseShapes.NotFound($"Part of pressure network '{CivilObjectUtils.GetName(network)}'", partName, names);
   }
 
   // -------------------------------------------------------------------------
@@ -347,7 +612,9 @@ public static class PressureNetworkCommands
     {
       var network = FindPressureNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
       var fitting = FindPressureComponentByName(network, transaction, fittingName, "GetFittingIds", "FittingIds", "Fittings");
-      return ToPressureFittingData(fitting);
+      var data = ToPressureFittingData(fitting);
+      data["connections"] = DescribeConnections((PressurePart)fitting, transaction);
+      return data;
     });
   }
 
@@ -514,11 +781,11 @@ public static class PressureNetworkCommands
       ["name"] = CivilObjectUtils.GetName(pipe) ?? string.Empty,
       ["handle"] = CivilObjectUtils.GetHandle(pipe),
       ["diameter"] = GetAnyDouble(pipe, "InnerDiameter", "InnerDiameterOrWidth", "Diameter"),
-      ["length"] = GetAnyDouble(pipe, "Length3D", "Length2D", "Length"),
-      ["material"] = GetAnyString(pipe, "Material", "PartFamilyName", "PartDescription") ?? string.Empty,
+      ["length"] = GetAnyDouble(pipe, "Length3DCenterToCenter", "Length2DCenterToCenter", "Length3D", "Length2D", "Length"),
+      ["material"] = GetAnyString(pipe, "PartDescription", "PartFamilyName", "Material") ?? string.Empty,
       ["startPoint"] = sp.HasValue ? new Dictionary<string, object?> { ["x"] = sp.Value.X, ["y"] = sp.Value.Y, ["z"] = sp.Value.Z } : null,
       ["endPoint"] = ep.HasValue ? new Dictionary<string, object?> { ["x"] = ep.Value.X, ["y"] = ep.Value.Y, ["z"] = ep.Value.Z } : null,
-      ["coverDepth"] = GetAnyDouble(pipe, "CoverDepth", "Cover", "MinCover"),
+      ["coverDepth"] = GetAnyDouble(pipe, "MinimumCover", "CoverDepth", "Cover", "MinCover"),
     };
   }
 
@@ -617,14 +884,17 @@ public static class PressureNetworkCommands
 
   private static ObjectId FindPressurePartsListId(object civilDoc, Transaction transaction, string partsListName)
   {
+    var available = new List<string>();
     foreach (ObjectId objectId in ((CivilDocument)civilDoc).Styles.GetPressurePartLists())
     {
       var list = CivilObjectUtils.GetRequiredObject<PressurePartList>(transaction, objectId, OpenMode.ForRead);
       if (string.Equals(list.Name, partsListName, StringComparison.OrdinalIgnoreCase))
         return objectId;
+      available.Add(list.Name);
     }
 
-    throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"Pressure parts list '{partsListName}' was not found.");
+    throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND",
+      $"Pressure parts list '{partsListName}' was not found. Available: {(available.Count == 0 ? "none (add one from the pressure catalog in Civil 3D)" : string.Join(", ", available))}.");
   }
 
   private static PressurePartSize FindPressurePart(
@@ -636,26 +906,32 @@ public static class PressureNetworkCommands
     if (partsListId.IsNull)
       throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", "The pressure network does not have a pressure parts list assigned.");
     var partsList = CivilObjectUtils.GetRequiredObject<PressurePartList>(transaction, partsListId, OpenMode.ForRead);
+    var available = new List<string>();
     foreach (var partType in partTypes)
     {
       foreach (var part in partsList.GetParts(partType))
       {
-        if (part.IsValid && string.Equals(part.Description, partName, StringComparison.OrdinalIgnoreCase))
+        if (!part.IsValid) continue;
+        if (string.Equals(part.Description, partName, StringComparison.OrdinalIgnoreCase))
           return part;
+        available.Add(part.Description);
       }
     }
-    throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"Exact pressure part '{partName}' was not found in parts list '{partsList.Name}'.");
+    var shown = available.Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToList();
+    throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND",
+      $"Exact pressure part '{partName}' was not found in parts list '{partsList.Name}'. Available ({string.Join("/", partTypes)}): {(shown.Count == 0 ? "none" : string.Join("; ", shown))}{(available.Count > shown.Count ? "; …" : "")}.");
   }
 
   private static IEnumerable<ObjectId> GetChildObjectIds(object owner, params string[] memberNames)
   {
+    // Members are aliases of the same collection (GetPipeIds / Pipes): stop at the first that yields ids, or each part repeats.
     foreach (var memberName in memberNames)
     {
       var value = CivilObjectUtils.InvokeMethod(owner, memberName) ?? GetNamedMember(owner, memberName);
-      foreach (var id in ToObjectIdsFlexible(value))
-      {
-        if (id != ObjectId.Null) yield return id;
-      }
+      var ids = ToObjectIdsFlexible(value).Where(id => id != ObjectId.Null).Distinct().ToList();
+      if (ids.Count == 0) continue;
+      foreach (var id in ids) yield return id;
+      yield break;
     }
   }
 

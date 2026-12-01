@@ -5,6 +5,7 @@ import { getProjectContext } from "../orchestration/ProjectContextService.js";
 import { buildWorkflowPlan } from "../orchestration/WorkflowPlanner.js";
 import { resolveParamsFromSelection } from "../orchestration/SelectionResolver.js";
 import { executeRegisteredTool } from "./toolHandlerRegistry.js";
+import { pickArgsForTool } from "./toolManifest.js";
 
 const Civil3DOrchestrateInputShape = {
   request: z.string().min(1).optional().describe("Natural-language Civil 3D request."),
@@ -177,7 +178,10 @@ function buildMergedParams(args: OrchestrateArgs, routed: ReturnType<typeof rout
 }
 
 function buildDirectParams(args: OrchestrateArgs): RouteParams {
-  const extractedRequestParams = args.request ? routeIntent(args.request).extractedParams : {};
+  // Exact toolParameters are what request_approval hashed; text-extracted keys would change them.
+  const extractedRequestParams = args.request && !args.toolParameters
+    ? routeIntent(args.request).extractedParams
+    : {};
 
   return {
     ...extractedRequestParams,
@@ -271,7 +275,7 @@ function findMissingRequiredFields(
 function buildDirectExecutionContext(args: OrchestrateArgs) {
   const routed = buildDirectRoute(args);
   const params = buildDirectParams(args);
-  const exactParameters = buildExactToolParameters(args, params, routed.match.action);
+  const exactParameters = buildExactToolParameters(args, params, routed.match);
   const missingFields = findMissingRequiredFields(routed.match.requiredFields, exactParameters);
 
   return {
@@ -285,17 +289,19 @@ function buildDirectExecutionContext(args: OrchestrateArgs) {
 function buildExactToolParameters(
   args: OrchestrateArgs,
   params: RouteParams,
-  selectedAction: string,
+  selected: { toolName: string; action: string },
 ): Record<string, unknown> {
   const parameterObject = args.toolParameters ?? {};
   const explicitAction =
     args.toolAction
     ?? (typeof parameterObject.action === "string" ? String(parameterObject.action) : undefined)
-    ?? (selectedAction !== "execute" ? selectedAction : undefined);
+    ?? (selected.action !== "execute" ? selected.action : undefined);
 
   const exactParameters = {
-    ...(explicitAction ? { action: explicitAction } : {}),
-    ...params,
+    ...pickArgsForTool(selected.toolName, {
+      ...(explicitAction ? { action: explicitAction } : {}),
+      ...params,
+    }),
     ...parameterObject,
   };
 
@@ -443,7 +449,10 @@ async function executeIntent(intent: ReturnType<typeof routeIntent>, params: Rou
   }
 
   const toolArgs = intent.match.buildToolArgs(params as unknown as Record<string, unknown>);
-  return await executeRegisteredToolDirectly(intent.match.toolName, toolArgs);
+  return await executeRegisteredToolDirectly(
+    intent.match.toolName,
+    pickArgsForTool(intent.match.toolName, toolArgs),
+  );
 }
 
 async function executeRegisteredToolDirectly(

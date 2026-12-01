@@ -474,6 +474,7 @@ public static class WorkflowCommands
     var sheetSetName = PluginRuntime.GetOptionalString(parameters, "sheetSetName");
     var plotStyleTable = PluginRuntime.GetOptionalString(parameters, "plotStyleTable");
     var paperSize = PluginRuntime.GetOptionalString(parameters, "paperSize");
+    var overwrite = PluginRuntime.GetOptionalBool(parameters, "overwrite") ?? false;
     var layoutNames = ParseStringArray(parameters, "layoutNames");
 
     object? publishResult;
@@ -500,12 +501,13 @@ public static class WorkflowCommands
     else
     {
       publishResult = await RequireDictionary(
-        PlanProductionCommands.PublishSheetPdfAsync(new JsonObject
+        LayoutCommands.PublishPdfAsync(new JsonObject
         {
           ["layoutNames"] = JsonSerializerHelper.StringArray(layoutNames),
           ["outputPath"] = outputPath,
           ["plotStyleTable"] = plotStyleTable,
           ["paperSize"] = paperSize,
+          ["overwrite"] = overwrite,
         }),
         "publishSheetPdf");
 

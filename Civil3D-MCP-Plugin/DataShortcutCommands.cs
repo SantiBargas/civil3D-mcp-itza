@@ -1,10 +1,12 @@
 using System.Collections;
+using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.Civil.ApplicationServices;
 using Autodesk.Civil.DatabaseServices;
+using Autodesk.Civil.DataShortcuts;
 using App = Autodesk.AutoCAD.ApplicationServices.Application;
 using AcDbObject = Autodesk.AutoCAD.DatabaseServices.DBObject;
 using CivilSurface = Autodesk.Civil.DatabaseServices.Surface;
@@ -71,86 +73,186 @@ public static class DataShortcutCommands
     var description = PluginRuntime.GetOptionalString(parameters, "description");
     var projectFolder = PluginRuntime.GetOptionalString(parameters, "projectFolder");
 
-    return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
-    {
-      SendCommand(doc, "CreateDataShortcuts");
+    var entityType = ToEntityType(objectType);
 
-      return new Dictionary<string, object?>
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      if (string.IsNullOrWhiteSpace(database.Filename) || !File.Exists(database.Filename) || database.Filename.EndsWith(".dwt", StringComparison.OrdinalIgnoreCase))
       {
-        ["objectType"] = objectType,
-        ["objectName"] = objectName,
-        ["description"] = description,
-        ["projectFolder"] = projectFolder,
-        ["status"] = "initiated",
-        ["dialogRequired"] = true,
-        ["command"] = "CreateDataShortcuts",
-        ["notes"] = new List<string>
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Save the drawing as a .dwg before publishing data shortcuts from it.");
+      }
+
+      var api = Civil3DCompatibility.GetDataShortcutsType();
+      if (!string.IsNullOrWhiteSpace(projectFolder))
+      {
+        SetCurrentProject(api, projectFolder);
+      }
+
+      var currentProject = Civil3DCompatibility.InvokeDataShortcuts(api, "GetCurrentProjectFolder", Type.EmptyTypes) as string;
+      if (string.IsNullOrWhiteSpace(currentProject))
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "No current Data Shortcuts project folder: pass projectFolder.");
+      }
+
+      if (!Path.IsPathRooted(currentProject))
+      {
+        currentProject = Path.Combine((string)Civil3DCompatibility.InvokeDataShortcuts(api, "GetWorkingFolder", Type.EmptyTypes)!, currentProject);
+      }
+
+      var createArgs = new object?[] { false };
+      dynamic manager = Civil3DCompatibility.InvokeDataShortcuts(api, "CreateDataShortcutManager", new[] { typeof(bool).MakeByRefType() }, createArgs)
+        ?? throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", "DataShortcuts.CreateDataShortcutManager returned null.");
+      try
+      {
+        if (!(bool)createArgs[0]!)
         {
-          "The Create Data Shortcuts dialog was opened in Civil 3D.",
-          "Civil 3D still requires user confirmation in the dialog to choose which eligible objects will be published.",
-          !string.IsNullOrWhiteSpace(projectFolder)
-            ? $"Ensure the active Data Shortcuts project folder is set to '{projectFolder}' before completing the dialog."
-            : "Ensure the active Data Shortcuts project folder is set correctly before completing the dialog.",
-        },
-      };
+          throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", "Civil 3D could not create the data shortcut manager for the active drawing.");
+        }
+
+        var count = (int)manager.GetExportableItemsCount();
+        var matchIndex = -1;
+        var alreadyPublished = false;
+        for (var index = 0; index < count; index++)
+        {
+          dynamic item = manager.GetExportableItemAt(index);
+          if (string.Equals((string)item.Name, objectName, StringComparison.OrdinalIgnoreCase) && (DataShortcutEntityType)item.DSEntityType == entityType)
+          {
+            matchIndex = index;
+            alreadyPublished = (bool)manager.IsItemAtIndexAlreadyPublished(index);
+            break;
+          }
+        }
+
+        if (matchIndex < 0)
+        {
+          throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"No exportable {objectType} named '{objectName}' in the active drawing.");
+        }
+
+        if (!alreadyPublished)
+        {
+          manager.SetSelectItemAtIndex(matchIndex, true);
+          var saveArgs = new object?[] { manager };
+          var saved = Civil3DCompatibility.InvokeDataShortcuts(api, "SaveDataShortcutManager", new[] { ((object)manager).GetType().MakeByRefType() }, saveArgs);
+          if (saved is bool ok && !ok)
+          {
+            throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", $"Civil 3D did not publish '{objectName}' to '{currentProject}'.");
+          }
+        }
+
+        return new Dictionary<string, object?>
+        {
+          ["objectType"] = objectType,
+          ["objectName"] = objectName,
+          ["description"] = description,
+          ["projectFolder"] = currentProject,
+          ["sourceFilePath"] = database.Filename,
+          ["status"] = alreadyPublished ? "already_published" : "published",
+          ["dialogRequired"] = false,
+        };
+      }
+      finally
+      {
+        manager.Dispose();
+      }
     });
   }
 
+  private static void SetCurrentProject(Type api, string projectFolder)
+  {
+    var full = FileBoundary.ResolveExportPath(projectFolder.TrimEnd('\\', '/'), overwrite: true);
+    var workingFolder = Path.GetDirectoryName(full)
+      ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"projectFolder '{projectFolder}' has no parent folder.");
+    Directory.CreateDirectory(workingFolder);
+    Civil3DCompatibility.InvokeDataShortcuts(api, "SetWorkingFolder", new[] { typeof(string) }, workingFolder);
+    var name = Path.GetFileName(full);
+    if (Directory.Exists(full))
+    {
+      Civil3DCompatibility.InvokeDataShortcuts(api, "SetCurrentProjectFolder", new[] { typeof(string) }, name);
+    }
+    else
+    {
+      Civil3DCompatibility.InvokeDataShortcuts(api, "CreateProjectFolder", new[] { typeof(string), typeof(bool) }, name, true);
+    }
+  }
+
+  private static DataShortcutEntityType ToEntityType(string objectType) => objectType.ToLowerInvariant() switch
+  {
+    "surface" => DataShortcutEntityType.Surface,
+    "alignment" => DataShortcutEntityType.Alignment,
+    "profile" => DataShortcutEntityType.Profile,
+    "pipe_network" => DataShortcutEntityType.PipeNetwork,
+    "pressure_network" => DataShortcutEntityType.PressurePipeNetwork,
+    "corridor" => DataShortcutEntityType.Corridor,
+    _ => throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Unsupported data shortcut object type '{objectType}'."),
+  };
+
+  // Creates a reference from a shortcut published in a Data Shortcuts project (DataShortcutManager). The old
+  // version launched "CreateSurfaceReference"-style commands that do not exist in Civil 3D 2026.
   public static Task<object?> ReferenceDataShortcutAsync(JsonObject? parameters)
   {
     var projectFolder = PluginRuntime.GetRequiredString(parameters, "projectFolder");
     var shortcutName = PluginRuntime.GetRequiredString(parameters, "shortcutName");
     var shortcutType = PluginRuntime.GetRequiredString(parameters, "shortcutType");
     var layer = PluginRuntime.GetOptionalString(parameters, "layer");
+    var entityType = ToEntityType(shortcutType);
 
-    var commandName = shortcutType.ToLowerInvariant() switch
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      "surface" => "CreateSurfaceReference",
-      "alignment" => "CreateAlignmentReference",
-      "profile" => "CreateProfileReference",
-      "pipe_network" => "CreateNetworkReference",
-      "corridor" => "CreateCorridorReference",
-      _ => null,
-    };
-
-    if (commandName == null)
-    {
-      return Task.FromResult<object?>(new Dictionary<string, object?>
+      var api = Civil3DCompatibility.GetDataShortcutsType();
+      SetCurrentProject(api, projectFolder);
+      var createArgs = new object?[] { false };
+      dynamic manager = Civil3DCompatibility.InvokeDataShortcuts(api, "CreateDataShortcutManager", new[] { typeof(bool).MakeByRefType() }, createArgs)
+        ?? throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", "DataShortcuts.CreateDataShortcutManager returned null.");
+      try
       {
-        ["projectFolder"] = projectFolder,
-        ["shortcutName"] = shortcutName,
-        ["shortcutType"] = shortcutType,
-        ["layer"] = layer,
-        ["status"] = "manual_step_required",
-        ["dialogRequired"] = true,
-        ["notes"] = new List<string>
+        if (!(bool)createArgs[0]!)
+          throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", "Civil 3D could not open the Data Shortcuts project.");
+
+        var count = (int)manager.GetPublishedItemsCount();
+        var names = new List<string>();
+        var matchIndex = -1;
+        for (var index = 0; index < count; index++)
         {
-          $"Automatic command launch is not yet mapped for shortcut type '{shortcutType}'.",
-          "Use the Data Shortcuts node in Toolspace or the Data Shortcut Manager dialog to create the reference manually.",
-        },
-      });
-    }
+          dynamic item = manager.GetPublishedItemAt(index);
+          var name = (string)item.Name;
+          if ((DataShortcutEntityType)item.DSEntityType != entityType) continue;
+          names.Add(name);
+          if (string.Equals(name, shortcutName, StringComparison.OrdinalIgnoreCase)) { matchIndex = index; break; }
+        }
+        if (matchIndex < 0)
+          throw ResponseShapes.NotFound($"Published {shortcutType} shortcut in {projectFolder}", shortcutName, names);
 
-    return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
-    {
-      SendCommand(doc, commandName);
+        var ids = manager.CreateReference(matchIndex, database) as ObjectIdCollection
+          ?? throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", $"Civil 3D did not reference {shortcutName}.");
+        var created = new List<Dictionary<string, object?>>();
+        foreach (ObjectId id in ids)
+        {
+          var obj = transaction.GetObject(id, OpenMode.ForWrite);
+          if (!string.IsNullOrWhiteSpace(layer) && obj is Autodesk.AutoCAD.DatabaseServices.Entity entity)
+            entity.LayerId = LookupUtils.GetLayerId(database, transaction, layer!);
+          created.Add(new Dictionary<string, object?>
+          {
+            ["handle"] = obj.Handle.ToString(),
+            ["objectClass"] = obj.GetType().Name,
+            ["name"] = obj is Autodesk.Civil.DatabaseServices.Entity civilEntity ? civilEntity.Name : null,
+          });
+        }
 
-      return new Dictionary<string, object?>
+        return new Dictionary<string, object?>
+        {
+          ["projectFolder"] = projectFolder,
+          ["shortcutName"] = shortcutName,
+          ["shortcutType"] = shortcutType,
+          ["layer"] = layer,
+          ["status"] = "created",
+          ["dialogRequired"] = false,
+          ["created"] = created,
+        };
+      }
+      finally
       {
-        ["projectFolder"] = projectFolder,
-        ["shortcutName"] = shortcutName,
-        ["shortcutType"] = shortcutType,
-        ["layer"] = layer,
-        ["status"] = "initiated",
-        ["dialogRequired"] = true,
-        ["command"] = commandName,
-        ["notes"] = new List<string>
-        {
-          $"The {commandName} command was launched in Civil 3D.",
-          $"Civil 3D still requires the user to pick the '{shortcutName}' shortcut from the active project.",
-          $"Ensure the active Data Shortcuts project folder matches '{projectFolder}' before completing the dialog.",
-        },
-      };
+        manager.Dispose();
+      }
     });
   }
 
@@ -179,58 +281,72 @@ public static class DataShortcutCommands
       };
     }
 
-    return await CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
+    // SynchronizeReferences has no dialog: wait for it to end, then report what is still out of date.
+    var completed = await CivilExecution.RunCommandAsync("AECCSYNCHRONIZEREFERENCES", "_.AeccSynchronizeReferences ", TimeSpan.FromSeconds(120));
+    var after = await RequireDictionary(ListDataShortcutsAsync(), "listDataShortcuts");
+    var stillStale = (after["incoming"] as List<Dictionary<string, object?>> ?? new List<Dictionary<string, object?>>())
+      .Where(item => !(item["isSynced"] as bool? ?? false))
+      .Where(item => shortcutNames.Count == 0 || shortcutNames.Contains(item["objectName"]?.ToString() ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+      .ToList();
+
+    var notes = new List<string>();
+    if (!string.IsNullOrWhiteSpace(projectFolder))
+      notes.Add($"The requested project folder was '{projectFolder}'. Civil 3D sync scope still depends on the active Data Shortcuts project.");
+    if (shortcutNames.Count > 0)
+      notes.Add("SynchronizeReferences applies to every reference of the drawing; shortcutNames only filter the report.");
+
+    return new Dictionary<string, object?>
     {
-      SendCommand(doc, "SynchronizeReferences");
-
-      var notes = new List<string>
-      {
-        "The SynchronizeReferences command was launched in Civil 3D.",
-      };
-
-      if (!string.IsNullOrWhiteSpace(projectFolder))
-      {
-        notes.Add($"The requested project folder was '{projectFolder}'. Civil 3D sync scope still depends on the active Data Shortcuts project.");
-      }
-
-      if (shortcutNames.Count > 0)
-      {
-        notes.Add("Civil 3D's manual synchronize command applies to the active drawing's references; shortcutNames were treated as a filter for reporting, not as a guaranteed command-line scope.");
-      }
-
-      return new Dictionary<string, object?>
-      {
-        ["projectFolder"] = projectFolder,
-        ["shortcutNames"] = shortcutNames,
-        ["dryRun"] = false,
-        ["staleReferenceCount"] = staleReferences.Count,
-        ["targetReferences"] = staleReferences,
-        ["status"] = "initiated",
-        ["dialogRequired"] = false,
-        ["command"] = "SynchronizeReferences",
-        ["notes"] = notes,
-      };
-    });
+      ["projectFolder"] = projectFolder,
+      ["shortcutNames"] = shortcutNames,
+      ["dryRun"] = false,
+      ["staleReferenceCount"] = staleReferences.Count,
+      ["targetReferences"] = staleReferences,
+      ["status"] = completed ? "completed" : "cancelled",
+      ["stillOutOfDate"] = stillStale,
+      ["synchronized"] = completed && stillStale.Count == 0,
+      ["command"] = "AeccSynchronizeReferences",
+      ["notes"] = notes,
+    };
   }
 
   public static Task<object?> CreateDataShortcutReferenceAsync(JsonObject? parameters)
   {
-    var sourceFilePath = PluginRuntime.GetRequiredString(parameters, "sourceFilePath");
+    var sourceFilePath = FileBoundary.ResolveImportPath(PluginRuntime.GetRequiredString(parameters, "sourceFilePath"), ".dwg");
     var objectName = PluginRuntime.GetRequiredString(parameters, "objectName");
     var objectType = PluginRuntime.GetRequiredString(parameters, "objectType");
+    var entityType = ToEntityType(objectType);
 
-    return Task.FromResult<object?>(new Dictionary<string, object?>
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      ["sourceFilePath"] = sourceFilePath,
-      ["objectName"] = objectName,
-      ["objectType"] = objectType,
-      ["status"] = "manual_step_required",
-      ["dialogRequired"] = true,
-      ["notes"] = new List<string>
+      var ids = Civil3DCompatibility.InvokeDataShortcuts(
+        Civil3DCompatibility.GetDataShortcutsType(),
+        "CreateReference",
+        new[] { typeof(Database), typeof(string), typeof(string), typeof(DataShortcutEntityType) },
+        database, sourceFilePath, objectName, entityType) as ObjectIdCollection
+        ?? throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", $"Civil 3D did not reference '{objectName}' from '{sourceFilePath}'.");
+
+      var created = new List<Dictionary<string, object?>>();
+      foreach (ObjectId id in ids)
       {
-        "Direct source-file-based data shortcut reference creation is not fully automatable in the current native plugin.",
-        "Use the active project Data Shortcuts tree or the object-specific Create Reference command after confirming the correct project folder.",
-      },
+        var obj = transaction.GetObject(id, OpenMode.ForRead);
+        created.Add(new Dictionary<string, object?>
+        {
+          ["handle"] = obj.Handle.ToString(),
+          ["objectClass"] = obj.GetType().Name,
+          ["name"] = obj is Autodesk.Civil.DatabaseServices.Entity civilEntity ? civilEntity.Name : null,
+        });
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["sourceFilePath"] = sourceFilePath,
+        ["objectName"] = objectName,
+        ["objectType"] = objectType,
+        ["status"] = "created",
+        ["dialogRequired"] = false,
+        ["created"] = created,
+      };
     });
   }
 
@@ -368,18 +484,6 @@ public static class DataShortcutCommands
       .Where(value => !string.IsNullOrWhiteSpace(value))
       .Cast<string>()
       .ToList();
-  }
-
-  private static void SendCommand(Document doc, string commandName)
-  {
-    try
-    {
-      doc.SendStringToExecute($"{commandName}\n", true, false, false);
-    }
-    catch (Exception ex)
-    {
-      throw new JsonRpcDispatchException("CIVIL3D.COMMAND_FAILED", $"Failed to execute {commandName}: {ex.Message}");
-    }
   }
 
   private static async Task<Dictionary<string, object?>> RequireDictionary(Task<object?> task, string context)

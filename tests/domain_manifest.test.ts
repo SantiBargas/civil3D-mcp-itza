@@ -17,7 +17,8 @@ describe("domain manifest migration", () => {
     expect(alignment).toBeDefined();
     expect(alignment!.operations).toContain("report");
     expect(alignment!.operations).toContain("add_tangent");
-    expect(alignment!.operations).toContain("widen_transition");
+    expect(alignment!.operations).toContain("set_design_speed");
+    expect(alignment!.operations).not.toContain("widen_transition");
     expect(alignment!.safeForRetry).toBe(false);
   });
 
@@ -416,7 +417,7 @@ describe("domain manifest migration", () => {
     expect(detention).toBeDefined();
     expect(detention!.operations).toContain("stage_storage");
     expect(slope).toBeDefined();
-    expect(slope!.operations).toBeUndefined();
+    expect(slope!.operations).toEqual(["geometry_calculate"]);
     expect(GENERATED_TOOL_CATALOG_ENTRIES.find((e) => e.toolName === "civil3d_slope_geometry_calculate")).toBeDefined();
     expect(GENERATED_TOOL_CATALOG_ENTRIES.find((e) => e.toolName === "civil3d_slope_stability_check")).toBeUndefined();
     expect(cost).toBeDefined();

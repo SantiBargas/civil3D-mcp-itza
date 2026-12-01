@@ -9,7 +9,7 @@ const GenericProfileResponseSchema = z.object({}).passthrough();
 const ProfileSummarySchema = z.object({
   name: z.string(),
   handle: z.string(),
-  type: z.enum(["surface", "layout", "superimposed"]),
+  type: z.enum(["surface", "layout", "superimposed", "corridor_feature", "file", "offset", "curb_return"]).or(z.string()),
   style: z.string(),
   startStation: z.number(),
   endStation: z.number(),
@@ -33,6 +33,17 @@ const ProfileEntitySchema = z.object({
   length: z.number(),
 });
 
+const ProfilePviDetailSchema = z.object({
+  index: z.number(),
+  station: z.number(),
+  elevation: z.number(),
+  gradeInPercent: z.number().nullable(),
+  gradeOutPercent: z.number().nullable(),
+  curveLength: z.number().nullable(),
+  k: z.number().nullable(),
+  curveType: z.enum(["crest", "sag"]).nullable(),
+});
+
 const ProfileDetailResponseSchema = z.object({
   name: z.string(),
   handle: z.string(),
@@ -46,6 +57,8 @@ const ProfileDetailResponseSchema = z.object({
   entityCount: z.number(),
   entities: z.array(ProfileEntitySchema),
   pviCount: z.number(),
+  pvis: z.array(ProfilePviDetailSchema).optional(),
+  gradeUnits: z.literal("fraction").optional(),
   units: z.object({
     horizontal: z.string(),
     vertical: z.string(),
@@ -56,6 +69,7 @@ const ProfileElevationResponseSchema = z.object({
   station: z.number(),
   elevation: z.number(),
   grade: z.number(),
+  gradeUnits: z.literal("fraction").optional(),
   units: z.string(),
 });
 
@@ -72,6 +86,7 @@ const ProfileSampleElevationsResponseSchema = z.object({
   endStation: z.number(),
   interval: z.number(),
   samples: z.array(ProfileSamplePointSchema),
+  gradeUnits: z.literal("fraction").optional(),
   units: z.string(),
 });
 
@@ -119,7 +134,7 @@ const ProfileSampleElevationsArgsSchema = z.object({
   action: z.literal("sample_elevations"),
   alignmentName: z.string(),
   profileName: z.string(),
-  interval: z.number(),
+  interval: z.number().positive(),
   startStation: z.number().optional(),
   endStation: z.number().optional(),
 });
@@ -129,10 +144,21 @@ const ProfileCreateFromSurfaceArgsSchema = z.object({
   alignmentName: z.string(),
   profileName: z.string(),
   surfaceName: z.string(),
+  offset: z.number().optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
   labelSet: z.string().optional(),
 });
+
+const ProfilePviInputSchema = z.object({
+  station: z.number(),
+  elevation: z.number(),
+  curveLength: z.number().positive().optional(),
+  k: z.number().positive().optional(),
+}).refine(
+  (pvi) => pvi.curveLength === undefined || pvi.k === undefined,
+  { message: "Pass curveLength or k for a PVI, not both." },
+);
 
 const ProfileCreateLayoutArgsSchema = z.object({
   action: z.literal("create_layout"),
@@ -141,12 +167,14 @@ const ProfileCreateLayoutArgsSchema = z.object({
   style: z.string().optional(),
   layer: z.string().optional(),
   labelSet: z.string().optional(),
+  pvis: z.array(ProfilePviInputSchema).optional(),
 });
 
 const ProfileDeleteArgsSchema = z.object({
   action: z.literal("delete"),
   alignmentName: z.string(),
   profileName: z.string(),
+  force: z.boolean().optional(),
 });
 
 const ProfileReportArgsSchema = z.object({
@@ -172,6 +200,7 @@ const ProfileDeletePviArgsSchema = z.object({
   alignmentName: z.string(),
   profileName: z.string(),
   station: z.number(),
+  tolerance: z.number().min(0).optional(),
 });
 
 const ProfileAddCurveArgsSchema = z.object({
@@ -179,24 +208,52 @@ const ProfileAddCurveArgsSchema = z.object({
   alignmentName: z.string(),
   profileName: z.string(),
   pviStation: z.number(),
-  length: z.number().positive(),
-  curveType: z.enum(["symmetric_parabola", "asymmetric_parabola"]).optional().default("symmetric_parabola"),
-});
+  length: z.number().positive().optional(),
+  k: z.number().positive().optional(),
+  tolerance: z.number().min(0).optional(),
+  curveType: z.enum(["symmetric_parabola"]).optional().default("symmetric_parabola"),
+}).refine(
+  (args) => (args.length === undefined) !== (args.k === undefined),
+  { message: "Pass exactly one of length or k." },
+);
 
-const ProfileSetGradeArgsSchema = z.object({
-  action: z.literal("set_grade"),
+const ProfileEditPviArgsSchema = z.object({
+  action: z.literal("edit_pvi"),
   alignmentName: z.string(),
   profileName: z.string(),
-  entityIndex: z.number().int().min(0),
-  grade: z.number(),
-});
+  station: z.number(),
+  tolerance: z.number().min(0).optional(),
+  newStation: z.number().optional(),
+  elevation: z.number().optional(),
+  curveLength: z.number().positive().optional(),
+  k: z.number().positive().optional(),
+}).refine(
+  (args) => args.newStation !== undefined || args.elevation !== undefined || args.curveLength !== undefined || args.k !== undefined,
+  { message: "edit_pvi needs at least one of newStation, elevation, curveLength or k." },
+).refine(
+  (args) => args.curveLength === undefined || args.k === undefined,
+  { message: "Pass curveLength or k, not both." },
+);
 
 const ProfileCheckKValuesArgsSchema = z.object({
   action: z.literal("check_k_values"),
   alignmentName: z.string(),
   profileName: z.string(),
-  designSpeed: z.number().positive(),
-});
+  designSpeed: z.number().positive().optional(),
+  kCrestMin: z.number().positive().optional(),
+  kSagMin: z.number().positive().optional(),
+}).refine(
+  (args) => args.designSpeed !== undefined || (args.kCrestMin !== undefined && args.kSagMin !== undefined),
+  { message: "Pass designSpeed, or both kCrestMin and kSagMin." },
+);
+
+const BandProfilesSchema = z.object({
+  profile1: z.string().optional(),
+  profile2: z.string().optional(),
+}).refine(
+  (value) => value.profile1 !== undefined || value.profile2 !== undefined,
+  { message: "bandProfiles needs profile1 and/or profile2." },
+);
 
 const ProfileViewCreateArgsSchema = z.object({
   action: z.literal("view_create"),
@@ -207,9 +264,18 @@ const ProfileViewCreateArgsSchema = z.object({
   insertY: z.number().optional(),
   style: z.string().optional(),
   bandSet: z.string().optional(),
+  bandSetName: z.string().optional(),
+  stationStart: z.number().optional(),
+  stationEnd: z.number().optional(),
+  elevationMin: z.number().optional(),
+  elevationMax: z.number().optional(),
+  bandProfiles: BandProfilesSchema.optional(),
 }).refine(
   (args) => (args.insertX === undefined) === (args.insertY === undefined),
   { message: "Pass both insertX and insertY, or neither for automatic placement." },
+).refine(
+  (args) => args.bandSet === undefined || args.bandSetName === undefined || args.bandSet === args.bandSetName,
+  { message: "bandSet and bandSetName are aliases; pass only one." },
 );
 
 const ProfileViewMoveArgsSchema = z.object({
@@ -226,7 +292,22 @@ const ProfileViewMoveArgsSchema = z.object({
 const ProfileViewBandSetArgsSchema = z.object({
   action: z.literal("view_band_set"),
   profileViewName: z.string(),
-  bandSetName: z.string(),
+  bandSetName: z.string().optional(),
+  bandSet: z.string().optional(),
+  bandProfiles: BandProfilesSchema.optional(),
+}).refine(
+  (args) => args.bandSetName !== undefined || args.bandSet !== undefined || args.bandProfiles !== undefined,
+  { message: "Pass bandSetName, bandProfiles, or both." },
+);
+
+const ProfileViewListArgsSchema = z.object({
+  action: z.literal("view_list"),
+  alignmentName: z.string().optional(),
+});
+
+const ProfileViewDeleteArgsSchema = z.object({
+  action: z.literal("view_delete"),
+  profileViewName: z.string(),
 });
 
 // ─── Canonical input shape (union of all action fields) ───────────────────────
@@ -244,35 +325,50 @@ const canonicalProfileInputShape = {
     "add_pvi",
     "delete_pvi",
     "add_curve",
-    "set_grade",
+    "edit_pvi",
     "check_k_values",
     "view_create",
     "view_move",
     "view_band_set",
+    "view_list",
+    "view_delete",
   ]),
   alignmentName: z.string().optional(),
   profileName: z.string().optional(),
   profileViewName: z.string().optional(),
-  station: z.number().optional(),
+  station: z.number().optional().describe("get_elevation/add_pvi/delete_pvi/edit_pvi: station; delete_pvi and edit_pvi need a PVI within `tolerance` of it."),
   elevation: z.number().optional(),
   startStation: z.number().optional(),
   endStation: z.number().optional(),
-  interval: z.number().optional(),
+  interval: z.number().positive().optional().describe("sample_elevations/report: spacing (> 0); at most 2000 samples per call."),
+  tolerance: z.number().min(0).optional().describe("delete_pvi/add_curve/edit_pvi: max distance from the given station to an existing PVI (default 0.01)."),
+  newStation: z.number().optional().describe("edit_pvi: move the PVI to this station (must stay between its neighbours)."),
+  curveLength: z.number().positive().optional().describe("edit_pvi: new vertical curve length."),
+  k: z.number().positive().optional().describe("add_curve/edit_pvi: K = L / A (A in %); alternative to length/curveLength."),
+  offset: z.number().optional().describe("create_from_surface: sample the surface at this offset from the alignment (+ right, - left)."),
+  force: z.boolean().optional().describe("delete: delete even if a corridor baseline uses the profile."),
+  kCrestMin: z.number().positive().optional().describe("check_k_values: minimum crest K; overrides the default table (DNV values: to be confirmed)."),
+  kSagMin: z.number().positive().optional().describe("check_k_values: minimum sag K; overrides the default table."),
+  stationStart: z.number().optional().describe("view_create: user-specified start station of the view."),
+  stationEnd: z.number().optional(),
+  elevationMin: z.number().optional().describe("view_create: user-specified elevation range of the view."),
+  elevationMax: z.number().optional(),
+  bandProfiles: z.object({ profile1: z.string().optional(), profile2: z.string().optional() }).optional()
+    .describe("view_create/view_band_set: profiles for the profile data bands (profile1 = existing ground, profile2 = design; cut/fill = profile2 - profile1)."),
   maximumSamples: z.number().int().positive().max(400).optional(),
   surfaceName: z.string().optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
   labelSet: z.string().optional(),
   pviStation: z.number().optional(),
+  pvis: z.array(ProfilePviInputSchema).optional().describe("create_layout: PVIs in increasing station order; interior PVIs may carry curveLength or k (K = L / A, A in %) for a symmetric parabola. Omit for an empty profile."),
   length: z.number().positive().optional(),
-  curveType: z.enum(["symmetric_parabola", "asymmetric_parabola"]).optional(),
-  entityIndex: z.number().int().min(0).optional(),
-  grade: z.number().optional(),
-  designSpeed: z.number().positive().optional(),
+  curveType: z.enum(["symmetric_parabola"]).optional(),
+  designSpeed: z.number().positive().optional().describe("check_k_values: km/h; picks K minimums from the default table (AASHTO 2011, to be checked against DNV)."),
   insertX: z.number().optional(),
   insertY: z.number().optional(),
   bandSet: z.string().optional(),
-  bandSetName: z.string().optional(),
+  bandSetName: z.string().optional().describe("Band set name; view_create also accepts it as an alias of bandSet."),
 };
 
 // ─── Report helper ────────────────────────────────────────────────────────────
@@ -363,6 +459,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: args.alignmentName,
           profileName: args.profileName,
           surfaceName: args.surfaceName,
+          offset: args.offset,
           style: args.style,
           layer: args.layer,
           labelSet: args.labelSet,
@@ -384,6 +481,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           style: args.style,
           layer: args.layer,
           labelSet: args.labelSet,
+          pvis: args.pvis ?? [],
         }),
       ),
     },
@@ -399,6 +497,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("deleteProfile", {
           alignmentName: args.alignmentName,
           profileName: args.profileName,
+          force: args.force,
         }),
       ),
     },
@@ -509,6 +608,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: args.alignmentName,
           profileName: args.profileName,
           station: args.station,
+          tolerance: args.tolerance,
         }),
       ),
     },
@@ -526,24 +626,30 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           profileName: args.profileName,
           pviStation: args.pviStation,
           length: args.length,
+          k: args.k,
+          tolerance: args.tolerance,
           curveType: args.curveType,
         }),
       ),
     },
-    set_grade: {
-      action: "set_grade",
-      inputSchema: ProfileSetGradeArgsSchema,
+    edit_pvi: {
+      action: "edit_pvi",
+      inputSchema: ProfileEditPviArgsSchema,
       responseSchema: GenericProfileResponseSchema,
       capabilities: ["edit"],
       requiresActiveDrawing: true,
       safeForRetry: false,
-      pluginMethods: ["profileSetGrade"],
+      pluginMethods: ["profileEditPvi"],
       execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("profileSetGrade", {
+        async (appClient) => await appClient.sendCommand("profileEditPvi", {
           alignmentName: args.alignmentName,
           profileName: args.profileName,
-          entityIndex: args.entityIndex,
-          grade: args.grade,
+          station: args.station,
+          tolerance: args.tolerance,
+          newStation: args.newStation,
+          elevation: args.elevation,
+          curveLength: args.curveLength,
+          k: args.k,
         }),
       ),
     },
@@ -560,6 +666,8 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: args.alignmentName,
           profileName: args.profileName,
           designSpeed: args.designSpeed,
+          kCrestMin: args.kCrestMin,
+          kSagMin: args.kSagMin,
         }),
       ),
     },
@@ -578,7 +686,12 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           insertX: args.insertX ?? null,
           insertY: args.insertY ?? null,
           style: args.style,
-          bandSet: args.bandSet,
+          bandSet: args.bandSet ?? args.bandSetName,
+          stationStart: args.stationStart,
+          stationEnd: args.stationEnd,
+          elevationMin: args.elevationMin,
+          elevationMax: args.elevationMax,
+          bandProfiles: args.bandProfiles,
         }),
       ),
     },
@@ -609,7 +722,36 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("profileViewBandSet", {
           profileViewName: args.profileViewName,
-          bandSetName: args.bandSetName,
+          bandSetName: args.bandSetName ?? args.bandSet,
+          bandProfiles: args.bandProfiles,
+        }),
+      ),
+    },
+    view_list: {
+      action: "view_list",
+      inputSchema: ProfileViewListArgsSchema,
+      responseSchema: GenericProfileResponseSchema,
+      capabilities: ["query"],
+      requiresActiveDrawing: true,
+      safeForRetry: true,
+      pluginMethods: ["profileViewList"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("profileViewList", {
+          alignmentName: args.alignmentName,
+        }),
+      ),
+    },
+    view_delete: {
+      action: "view_delete",
+      inputSchema: ProfileViewDeleteArgsSchema,
+      responseSchema: GenericProfileResponseSchema,
+      capabilities: ["delete"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["profileViewDelete"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("profileViewDelete", {
+          profileViewName: args.profileViewName,
         }),
       ),
     },
@@ -618,7 +760,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_profile",
       displayName: "Civil 3D Profile",
-      description: "Reads Civil 3D vertical profiles, reports geometry, and manages creation, editing, and deletion through a single domain tool.",
+      description: "Reads Civil 3D vertical profiles, reports geometry (get lists PVIs with grades in % and K), and manages creation, editing (PVIs, vertical curves), profile views and bands. Grades in get/sample/get_elevation entities are fractions (0.02 = 2%).",
       inputShape: canonicalProfileInputShape,
       supportedActions: [
         "list",
@@ -632,11 +774,13 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
         "add_pvi",
         "delete_pvi",
         "add_curve",
-        "set_grade",
+        "edit_pvi",
         "check_k_values",
         "view_create",
         "view_move",
         "view_band_set",
+        "view_list",
+        "view_delete",
       ],
       resolveAction: (rawArgs) => ({
         action: String(rawArgs.action ?? ""),
@@ -694,11 +838,12 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_profile_delete_pvi",
       displayName: "Civil 3D Profile Delete PVI",
-      description: "Deletes the PVI nearest to the specified station from a Civil 3D layout profile.",
+      description: "Deletes the PVI at the specified station (within tolerance, default 0.01) from a Civil 3D layout profile; fails if no PVI is there.",
       inputShape: {
         alignmentName: z.string(),
         profileName: z.string(),
         station: z.number(),
+        tolerance: z.number().min(0).optional(),
       },
       supportedActions: ["delete_pvi"],
       resolveAction: (rawArgs) => ({
@@ -708,19 +853,22 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: rawArgs.alignmentName,
           profileName: rawArgs.profileName,
           station: rawArgs.station,
+          tolerance: rawArgs.tolerance,
         },
       }),
     },
     {
       toolName: "civil3d_profile_add_curve",
       displayName: "Civil 3D Profile Add Curve",
-      description: "Adds a symmetric or asymmetric parabolic vertical curve at an existing PVI in a Civil 3D layout profile.",
+      description: "Adds a symmetric parabolic vertical curve (by length or K) at an interior PVI of a Civil 3D layout profile.",
       inputShape: {
         alignmentName: z.string(),
         profileName: z.string(),
         pviStation: z.number(),
-        length: z.number().positive(),
-        curveType: z.enum(["symmetric_parabola", "asymmetric_parabola"]).optional().default("symmetric_parabola"),
+        length: z.number().positive().optional(),
+        k: z.number().positive().optional(),
+        tolerance: z.number().min(0).optional(),
+        curveType: z.enum(["symmetric_parabola"]).optional().default("symmetric_parabola"),
       },
       supportedActions: ["add_curve"],
       resolveAction: (rawArgs) => ({
@@ -731,29 +879,9 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           profileName: rawArgs.profileName,
           pviStation: rawArgs.pviStation,
           length: rawArgs.length,
+          k: rawArgs.k,
+          tolerance: rawArgs.tolerance,
           curveType: rawArgs.curveType,
-        },
-      }),
-    },
-    {
-      toolName: "civil3d_profile_set_grade",
-      displayName: "Civil 3D Profile Set Grade",
-      description: "Sets the grade (slope) of a tangent entity in a Civil 3D layout profile. Grade is expressed as a decimal fraction (0.02 = 2%).",
-      inputShape: {
-        alignmentName: z.string(),
-        profileName: z.string(),
-        entityIndex: z.number().int().min(0),
-        grade: z.number(),
-      },
-      supportedActions: ["set_grade"],
-      resolveAction: (rawArgs) => ({
-        action: "set_grade",
-        args: {
-          action: "set_grade",
-          alignmentName: rawArgs.alignmentName,
-          profileName: rawArgs.profileName,
-          entityIndex: rawArgs.entityIndex,
-          grade: rawArgs.grade,
         },
       }),
     },
@@ -780,11 +908,13 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_profile_check_k_values",
       displayName: "Civil 3D Profile Check K Values",
-      description: "Validates the K value of every vertical curve in a Civil 3D layout profile against AASHTO minimum K values for the specified design speed. Returns a pass/fail report per curve.",
+      description: "Validates K (= L / A, A in %) of every vertical curve against kCrestMin/kSagMin, or against the default table (AASHTO 2011, to be checked against DNV) for designSpeed. Returns a pass/fail report per curve.",
       inputShape: {
         alignmentName: z.string(),
         profileName: z.string(),
-        designSpeed: z.number().positive(),
+        designSpeed: z.number().positive().optional(),
+        kCrestMin: z.number().positive().optional(),
+        kSagMin: z.number().positive().optional(),
       },
       supportedActions: ["check_k_values"],
       resolveAction: (rawArgs) => ({
@@ -794,6 +924,8 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: rawArgs.alignmentName,
           profileName: rawArgs.profileName,
           designSpeed: rawArgs.designSpeed,
+          kCrestMin: rawArgs.kCrestMin,
+          kSagMin: rawArgs.kSagMin,
         },
       }),
     },
@@ -808,6 +940,11 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
         insertY: z.number().optional(),
         style: z.string().optional(),
         bandSet: z.string().optional(),
+        stationStart: z.number().optional(),
+        stationEnd: z.number().optional(),
+        elevationMin: z.number().optional(),
+        elevationMax: z.number().optional(),
+        bandProfiles: BandProfilesSchema.optional(),
       },
       supportedActions: ["view_create"],
       resolveAction: (rawArgs) => ({
@@ -820,6 +957,11 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           insertY: rawArgs.insertY,
           style: rawArgs.style,
           bandSet: rawArgs.bandSet,
+          stationStart: rawArgs.stationStart,
+          stationEnd: rawArgs.stationEnd,
+          elevationMin: rawArgs.elevationMin,
+          elevationMax: rawArgs.elevationMax,
+          bandProfiles: rawArgs.bandProfiles,
         },
       }),
     },
@@ -829,7 +971,8 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
       description: "Applies a band set style to an existing Civil 3D profile view, updating the data bands displayed above and below the grid.",
       inputShape: {
         profileViewName: z.string(),
-        bandSetName: z.string(),
+        bandSetName: z.string().optional(),
+        bandProfiles: BandProfilesSchema.optional(),
       },
       supportedActions: ["view_band_set"],
       resolveAction: (rawArgs) => ({
@@ -838,6 +981,7 @@ export const PROFILE_DOMAIN_DEFINITION: DomainToolDefinition = {
           action: "view_band_set",
           profileViewName: rawArgs.profileViewName,
           bandSetName: rawArgs.bandSetName,
+          bandProfiles: rawArgs.bandProfiles,
         },
       }),
     },

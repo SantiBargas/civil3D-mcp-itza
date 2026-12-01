@@ -16,7 +16,6 @@ const CorridorSummarySchema = z.object({
   regionCount: z.number(),
   surfaceCount: z.number(),
   state: CorridorStateSchema,
-  lastBuildTime: z.string().nullable(),
 });
 
 const CorridorListResponseSchema = z.object({
@@ -29,18 +28,23 @@ const CorridorRegionSchema = z.object({
   startStation: z.number(),
   endStation: z.number(),
   frequency: z.number(),
+  frequencyAtCurves: z.number().optional(),
 });
 
 const CorridorBaselineSchema = z.object({
   name: z.string(),
-  alignmentName: z.string(),
-  profileName: z.string(),
+  baselineType: z.enum(["alignment", "feature_line"]).optional(),
+  alignmentName: z.string().nullable(),
+  profileName: z.string().nullable(),
   regions: z.array(CorridorRegionSchema),
 });
 
 const CorridorSurfaceSchema = z.object({
   name: z.string(),
   boundaries: z.array(z.string()),
+  linkCodes: z.array(z.string()).optional(),
+  featureLineCodes: z.array(z.string()).optional(),
+  overhangCorrection: z.string().optional(),
 });
 
 const CorridorDetailResponseSchema = z.object({
@@ -75,8 +79,6 @@ const CorridorVolumesResponseSchema = z.object({
   cutVolume: z.number(),
   fillVolume: z.number(),
   netVolume: z.number(),
-  cutArea: z.number().nullable().optional(),
-  fillArea: z.number().nullable().optional(),
   units: z.object({
     volume: z.string(),
     area: z.string().optional(),
@@ -147,24 +149,49 @@ const CorridorTargetMappingGetArgsSchema = z.object({
   baselineIndex: z.number().int().nonnegative().optional(),
 });
 
+const RebuildFlagSchema = z.boolean().optional()
+  .describe("Default true. false skips the rebuild so several edits can be chained; finish with action 'rebuild' (runs as a job).");
+
+const CorridorTargetSchema = z.object({
+  parameterName: z.string(),
+  targetType: z.enum(["surface", "alignment", "profile", "polyline", "featureline"]),
+  targetName: z.string().optional().describe("Object name. Polylines have no name: pass targetHandle (or the handle here)."),
+  targetHandle: z.string().optional().describe("Object handle (hex); required for polylines, optional for the rest."),
+  alignmentName: z.string().optional().describe("For profile targets: the alignment that owns the profile (required when the name repeats)."),
+  subassemblyName: z.string().optional().describe("Only subassemblies whose name contains this text (e.g. \"Left\"); omit to apply to all."),
+}).refine(
+  (target) => target.targetName !== undefined || target.targetHandle !== undefined,
+  { message: "Each target needs targetName or targetHandle." },
+);
+
+const FrequencyOptionsSchema = z.object({
+  atHorizontalGeometryPoints: z.boolean().optional(),
+  atSuperelevationCriticalPoints: z.boolean().optional(),
+  atProfileGeometryPoints: z.boolean().optional(),
+  atProfileHighLowPoints: z.boolean().optional(),
+  atOffsetTargetGeometryPoints: z.boolean().optional(),
+  adjacentToOffsetTargetStartEnd: z.boolean().optional(),
+}).describe("Extra sections at geometry points (AppliedAssemblySetting flags).");
+
 const CorridorTargetMappingSetArgsSchema = z.object({
   action: z.literal("target_mapping_set"),
   name: z.string(),
   regionIndex: z.number().int().nonnegative().optional(),
+  allRegions: z.boolean().optional().describe("Apply the targets to every region of the baseline (regionIndex is ignored)."),
   baselineIndex: z.number().int().nonnegative().optional(),
-  targets: z.array(z.object({
-    parameterName: z.string(),
-    targetType: z.enum(["surface", "alignment", "profile", "polyline"]),
-    targetName: z.string(),
-    // Optional: only subassemblies whose name contains this text (e.g. "Left"); omit to apply to all.
-    subassemblyName: z.string().optional(),
-  })),
+  targets: z.array(CorridorTargetSchema),
+  rebuild: RebuildFlagSchema,
 });
 
 const CorridorSurfaceRequestSchema = z.object({
   name: z.string(),
   // Defaults to ["Top"] in the plugin when omitted or empty.
   linkCodes: z.array(z.string()).optional(),
+  featureLineCodes: z.array(z.string()).optional().describe("Corridor feature line codes added as breaklines (e.g. [\"ETW\", \"Back_Curb\"])."),
+  boundary: z.string().optional().describe("Outer boundary: \"extents\" (corridor extents) or a feature line code such as \"Daylight\". Recommended for volumes on curved streets."),
+  overhangCorrection: z.enum(["none", "top_links", "bottom_links"]).optional(),
+  style: z.string().optional().describe("Surface style name; error if it does not exist."),
+  replaceBoundary: z.boolean().optional().describe("Default true: a new boundary removes the surface's other outside boundaries (reported in removedBoundaries). false keeps them."),
 });
 
 const CorridorCreateArgsSchema = z.object({
@@ -177,9 +204,16 @@ const CorridorCreateArgsSchema = z.object({
   endStation: z.number().optional(),
   frequency: z.number().positive().optional(),
   frequencyAtCurves: z.number().positive().optional(),
+  frequencyOptions: FrequencyOptionsSchema.optional(),
   targetSurface: z.string().optional(),
   corridorSurfaces: z.array(CorridorSurfaceRequestSchema).optional(),
-});
+  style: z.string().optional().describe("Corridor style name; error if it does not exist."),
+  codeSetStyle: z.string().optional().describe("Code set style name; error if it does not exist."),
+  rebuild: RebuildFlagSchema,
+}).refine(
+  (args) => args.rebuild !== false || (args.corridorSurfaces ?? []).length === 0,
+  { message: "corridorSurfaces need a rebuilt corridor: omit rebuild:false or add them later with surface_add." },
+);
 
 const CorridorDeleteArgsSchema = z.object({
   action: z.literal("delete"),
@@ -190,12 +224,74 @@ const CorridorSurfaceAddArgsSchema = z.object({
   action: z.literal("surface_add"),
   name: z.string(),
   corridorSurfaces: z.array(CorridorSurfaceRequestSchema).min(1),
+  rebuild: RebuildFlagSchema,
 });
 
 const CorridorSurfaceDeleteArgsSchema = z.object({
   action: z.literal("surface_delete"),
   name: z.string(),
   corridorSurface: z.string(),
+});
+
+const CorridorSurfaceEditArgsSchema = z.object({
+  action: z.literal("surface_edit"),
+  name: z.string(),
+  corridorSurface: z.string(),
+  linkCodes: z.array(z.string()).optional().describe("Link codes to add (existing ones are kept)."),
+  featureLineCodes: CorridorSurfaceRequestSchema.shape.featureLineCodes,
+  boundary: CorridorSurfaceRequestSchema.shape.boundary,
+  overhangCorrection: CorridorSurfaceRequestSchema.shape.overhangCorrection,
+  style: CorridorSurfaceRequestSchema.shape.style,
+  replaceBoundary: CorridorSurfaceRequestSchema.shape.replaceBoundary,
+  rebuild: RebuildFlagSchema,
+}).refine(
+  (args) => args.linkCodes !== undefined || args.featureLineCodes !== undefined || args.boundary !== undefined
+    || args.overhangCorrection !== undefined || args.style !== undefined,
+  { message: "Pass at least one of linkCodes, featureLineCodes, boundary, overhangCorrection or style." },
+);
+
+const CorridorStyleSetArgsSchema = z.object({
+  action: z.literal("style_set"),
+  name: z.string(),
+  style: z.string().optional().describe("Corridor style name; error if it does not exist."),
+  codeSetStyle: z.string().optional().describe("Code set style name; error if it does not exist."),
+}).refine(
+  (args) => args.style !== undefined || args.codeSetStyle !== undefined,
+  { message: "Pass style, codeSetStyle or both." },
+);
+
+const CorridorBaselineAddArgsSchema = z.object({
+  action: z.literal("baseline_add"),
+  name: z.string(),
+  alignmentName: z.string(),
+  profileName: z.string(),
+  baselineName: z.string().optional(),
+  assemblyName: z.string().optional().describe("If given, also adds one region (startStation/endStation default to the whole alignment)."),
+  startStation: z.number().optional(),
+  endStation: z.number().optional(),
+  frequency: z.number().positive().optional(),
+  frequencyAtCurves: z.number().positive().optional(),
+  frequencyOptions: FrequencyOptionsSchema.optional(),
+  targetSurface: z.string().optional(),
+  rebuild: RebuildFlagSchema,
+});
+
+const CorridorBaselineDeleteArgsSchema = z.object({
+  action: z.literal("baseline_delete"),
+  name: z.string(),
+  baselineIndex: z.number().int().nonnegative(),
+  rebuild: RebuildFlagSchema,
+});
+
+const CorridorFeatureLinesExportArgsSchema = z.object({
+  action: z.literal("feature_lines_export"),
+  name: z.string(),
+  codes: z.array(z.string()).min(1).describe("Feature line codes from get_feature_lines (e.g. [\"Back_Curb\", \"Daylight\"])."),
+  baselineIndex: z.number().int().nonnegative().optional(),
+  exportAs: z.enum(["polyline3d", "feature_line"]).optional().describe("Default polyline3d."),
+  siteName: z.string().optional().describe("Site for exported feature lines (exportAs feature_line)."),
+  dynamic: z.boolean().optional().describe("Feature lines stay linked to the corridor (default true)."),
+  layer: z.string().optional().describe("Existing layer for the exported objects."),
 });
 
 const CorridorRegionEditArgsSchema = z.object({
@@ -208,11 +304,18 @@ const CorridorRegionEditArgsSchema = z.object({
   assemblyName: z.string().optional(),
   frequency: z.number().positive().optional(),
   frequencyAtCurves: z.number().positive().optional(),
+  frequencyOptions: FrequencyOptionsSchema.optional(),
+  targetSurface: z.string().optional().describe("Assigns this surface to every surface target of the region (pass it when changing assemblyName)."),
+  rebuild: RebuildFlagSchema,
 }).refine(
   (args) => args.startStation !== undefined || args.endStation !== undefined || args.assemblyName !== undefined
-    || args.frequency !== undefined || args.frequencyAtCurves !== undefined,
-  { message: "Pass at least one of startStation, endStation, assemblyName, frequency or frequencyAtCurves." },
+    || args.frequency !== undefined || args.frequencyAtCurves !== undefined
+    || args.frequencyOptions !== undefined || args.targetSurface !== undefined,
+  { message: "Pass at least one of startStation, endStation, assemblyName, frequency, frequencyAtCurves, frequencyOptions or targetSurface." },
 );
+
+const KneePointsSchema = z.number().positive().optional()
+  .describe("Not supported by Civil 3D 2026: accepted and ignored (the response carries a warning).");
 
 const CorridorRegionAddArgsSchema = z.object({
   action: z.literal("region_add"),
@@ -223,8 +326,10 @@ const CorridorRegionAddArgsSchema = z.object({
   endStation: z.number(),
   frequency: z.number().positive().optional(),
   frequencyAtCurves: z.number().positive().optional(),
-  frequencyAtKneePoints: z.number().positive().optional(),
+  frequencyAtKneePoints: KneePointsSchema,
+  frequencyOptions: FrequencyOptionsSchema.optional(),
   targetSurface: z.string().optional(),
+  rebuild: RebuildFlagSchema,
 });
 
 const CorridorRegionDeleteArgsSchema = z.object({
@@ -232,6 +337,7 @@ const CorridorRegionDeleteArgsSchema = z.object({
   name: z.string(),
   baselineIndex: z.number().int().nonnegative().optional(),
   regionIndex: z.number().int().nonnegative(),
+  rebuild: RebuildFlagSchema,
 });
 
 // ─── Canonical input shape ────────────────────────────────────────────────────
@@ -254,6 +360,11 @@ const canonicalCorridorInputShape = {
     "region_add",
     "region_edit",
     "region_delete",
+    "surface_edit",
+    "style_set",
+    "baseline_add",
+    "baseline_delete",
+    "feature_lines_export",
   ]),
   name: z.string().optional(),
   alignmentName: z.string().optional(),
@@ -263,18 +374,30 @@ const canonicalCorridorInputShape = {
   corridorSurface: z.string().optional(),
   referenceSurface: z.string().optional(),
   regionIndex: z.number().int().nonnegative().optional(),
+  allRegions: z.boolean().optional(),
   baselineIndex: z.number().int().nonnegative().optional(),
-  targets: z.array(z.object({
-    parameterName: z.string(),
-    targetType: z.enum(["surface", "alignment", "profile", "polyline"]),
-    targetName: z.string(),
-  })).optional(),
+  targets: z.array(CorridorTargetSchema).optional(),
   assemblyName: z.string().optional(),
   startStation: z.number().optional(),
   endStation: z.number().optional(),
   frequency: z.number().positive().optional(),
   frequencyAtCurves: z.number().positive().optional(),
-  frequencyAtKneePoints: z.number().positive().optional(),
+  frequencyAtKneePoints: KneePointsSchema,
+  frequencyOptions: FrequencyOptionsSchema.optional(),
+  rebuild: RebuildFlagSchema,
+  style: z.string().optional().describe("style_set/create: corridor style. surface_edit: surface style."),
+  codeSetStyle: z.string().optional(),
+  linkCodes: z.array(z.string()).optional(),
+  featureLineCodes: z.array(z.string()).optional(),
+  boundary: z.string().optional(),
+  replaceBoundary: z.boolean().optional(),
+  overhangCorrection: z.enum(["none", "top_links", "bottom_links"]).optional(),
+  baselineName: z.string().optional(),
+  codes: z.array(z.string()).optional(),
+  exportAs: z.enum(["polyline3d", "feature_line"]).optional(),
+  siteName: z.string().optional(),
+  dynamic: z.boolean().optional(),
+  layer: z.string().optional(),
 };
 
 // ─── Domain definition ────────────────────────────────────────────────────────
@@ -458,8 +581,10 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("setCorridorTargetMappings", {
           corridorName: args.name,
           regionIndex: args.regionIndex ?? 0,
+          allRegions: args.allRegions ?? false,
           baselineIndex: args.baselineIndex ?? 0,
           targets: args.targets,
+          rebuild: args.rebuild ?? true,
         }),
       ),
     },
@@ -481,8 +606,12 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           endStation: args.endStation ?? null,
           frequency: args.frequency ?? 10,
           frequencyAtCurves: args.frequencyAtCurves ?? null,
+          frequencyOptions: args.frequencyOptions ?? null,
           targetSurface: args.targetSurface ?? null,
           corridorSurfaces: args.corridorSurfaces ?? [],
+          style: args.style ?? null,
+          codeSetStyle: args.codeSetStyle ?? null,
+          rebuild: args.rebuild ?? true,
         }),
       ),
     },
@@ -512,6 +641,7 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("addCorridorSurfaces", {
           corridorName: args.name,
           corridorSurfaces: args.corridorSurfaces,
+          rebuild: args.rebuild ?? true,
         }),
       ),
     },
@@ -548,6 +678,9 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           assemblyName: args.assemblyName ?? null,
           frequency: args.frequency ?? null,
           frequencyAtCurves: args.frequencyAtCurves ?? null,
+          frequencyOptions: args.frequencyOptions ?? null,
+          targetSurface: args.targetSurface ?? null,
+          rebuild: args.rebuild ?? true,
         }),
       ),
     },
@@ -569,7 +702,9 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           frequency: args.frequency ?? 10,
           frequencyAtCurves: args.frequencyAtCurves ?? null,
           frequencyAtKneePoints: args.frequencyAtKneePoints ?? null,
+          frequencyOptions: args.frequencyOptions ?? null,
           targetSurface: args.targetSurface ?? null,
+          rebuild: args.rebuild ?? true,
         }),
       ),
     },
@@ -586,6 +721,106 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           corridorName: args.name,
           baselineIndex: args.baselineIndex ?? 0,
           regionIndex: args.regionIndex,
+          rebuild: args.rebuild ?? true,
+        }),
+      ),
+    },
+    surface_edit: {
+      action: "surface_edit",
+      inputSchema: CorridorSurfaceEditArgsSchema,
+      responseSchema: GenericCorridorResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["editCorridorSurface"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("editCorridorSurface", {
+          corridorName: args.name,
+          corridorSurface: args.corridorSurface,
+          linkCodes: args.linkCodes ?? null,
+          featureLineCodes: args.featureLineCodes ?? null,
+          boundary: args.boundary ?? null,
+          overhangCorrection: args.overhangCorrection ?? null,
+          style: args.style ?? null,
+          replaceBoundary: args.replaceBoundary ?? null,
+          rebuild: args.rebuild ?? true,
+        }),
+      ),
+    },
+    style_set: {
+      action: "style_set",
+      inputSchema: CorridorStyleSetArgsSchema,
+      responseSchema: GenericCorridorResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["setCorridorStyle"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("setCorridorStyle", {
+          corridorName: args.name,
+          style: args.style ?? null,
+          codeSetStyle: args.codeSetStyle ?? null,
+        }),
+      ),
+    },
+    baseline_add: {
+      action: "baseline_add",
+      inputSchema: CorridorBaselineAddArgsSchema,
+      responseSchema: GenericCorridorResponseSchema,
+      capabilities: ["create", "edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["addCorridorBaseline"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("addCorridorBaseline", {
+          corridorName: args.name,
+          alignmentName: args.alignmentName,
+          profileName: args.profileName,
+          baselineName: args.baselineName ?? null,
+          assemblyName: args.assemblyName ?? null,
+          startStation: args.startStation ?? null,
+          endStation: args.endStation ?? null,
+          frequency: args.frequency ?? 10,
+          frequencyAtCurves: args.frequencyAtCurves ?? null,
+          frequencyOptions: args.frequencyOptions ?? null,
+          targetSurface: args.targetSurface ?? null,
+          rebuild: args.rebuild ?? true,
+        }),
+      ),
+    },
+    baseline_delete: {
+      action: "baseline_delete",
+      inputSchema: CorridorBaselineDeleteArgsSchema,
+      responseSchema: GenericCorridorResponseSchema,
+      capabilities: ["delete", "edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["deleteCorridorBaseline"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("deleteCorridorBaseline", {
+          corridorName: args.name,
+          baselineIndex: args.baselineIndex,
+          rebuild: args.rebuild ?? true,
+        }),
+      ),
+    },
+    feature_lines_export: {
+      action: "feature_lines_export",
+      inputSchema: CorridorFeatureLinesExportArgsSchema,
+      responseSchema: GenericCorridorResponseSchema,
+      capabilities: ["create"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["exportCorridorFeatureLines"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("exportCorridorFeatureLines", {
+          corridorName: args.name,
+          codes: args.codes,
+          baselineIndex: args.baselineIndex ?? 0,
+          exportAs: args.exportAs ?? "polyline3d",
+          siteName: args.siteName ?? null,
+          dynamic: args.dynamic ?? true,
+          layer: args.layer ?? null,
         }),
       ),
     },
@@ -594,9 +829,14 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_corridor",
       displayName: "Civil 3D Corridor",
-      description: "Reads Civil 3D corridor data, creates and deletes corridors and corridor surfaces, controls rebuild, computes volumes, and manages regions and target mappings through a single domain tool.",
+      description: "Reads Civil 3D corridor data, creates and deletes corridors, baselines and corridor surfaces (with boundaries and breaklines), sets corridor and code set styles, exports feature lines, controls rebuild, computes volumes, and manages regions and target mappings through a single domain tool.",
       inputShape: canonicalCorridorInputShape,
       supportedActions: [
+        "surface_edit",
+        "style_set",
+        "baseline_add",
+        "baseline_delete",
+        "feature_lines_export",
         "list",
         "get",
         "rebuild",
@@ -666,12 +906,10 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
       inputShape: {
         corridorName: z.string(),
         regionIndex: z.number().int().nonnegative().optional(),
+        allRegions: z.boolean().optional(),
         baselineIndex: z.number().int().nonnegative().optional(),
-        targets: z.array(z.object({
-          parameterName: z.string(),
-          targetType: z.enum(["surface", "alignment", "profile", "polyline"]),
-          targetName: z.string(),
-        })),
+        targets: z.array(CorridorTargetSchema),
+        rebuild: RebuildFlagSchema,
       },
       supportedActions: ["target_mapping_set"],
       resolveAction: (rawArgs) => ({
@@ -680,8 +918,10 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           action: "target_mapping_set",
           name: rawArgs.corridorName,
           regionIndex: rawArgs.regionIndex,
+          allRegions: rawArgs.allRegions,
           baselineIndex: rawArgs.baselineIndex,
           targets: rawArgs.targets,
+          rebuild: rawArgs.rebuild,
         },
       }),
     },
@@ -697,7 +937,10 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
         endStation: z.number(),
         frequency: z.number().positive().optional(),
         frequencyAtCurves: z.number().positive().optional(),
-        frequencyAtKneePoints: z.number().positive().optional(),
+        frequencyAtKneePoints: KneePointsSchema,
+        frequencyOptions: FrequencyOptionsSchema.optional(),
+        targetSurface: z.string().optional(),
+        rebuild: RebuildFlagSchema,
       },
       supportedActions: ["region_add"],
       resolveAction: (rawArgs) => ({
@@ -712,6 +955,9 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           frequency: rawArgs.frequency,
           frequencyAtCurves: rawArgs.frequencyAtCurves,
           frequencyAtKneePoints: rawArgs.frequencyAtKneePoints,
+          frequencyOptions: rawArgs.frequencyOptions,
+          targetSurface: rawArgs.targetSurface,
+          rebuild: rawArgs.rebuild,
         },
       }),
     },
@@ -723,6 +969,7 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
         corridorName: z.string(),
         baselineIndex: z.number().int().nonnegative().optional(),
         regionIndex: z.number().int().nonnegative(),
+        rebuild: RebuildFlagSchema,
       },
       supportedActions: ["region_delete"],
       resolveAction: (rawArgs) => ({
@@ -732,6 +979,7 @@ export const CORRIDOR_DOMAIN_DEFINITION: DomainToolDefinition = {
           name: rawArgs.corridorName,
           baselineIndex: rawArgs.baselineIndex,
           regionIndex: rawArgs.regionIndex,
+          rebuild: rawArgs.rebuild,
         },
       }),
     },

@@ -59,34 +59,34 @@ public static class LookupUtils
 
   public static ObjectId GetAlignmentStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.AlignmentStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.AlignmentStyles, transaction, styleName, "Alignment style");
   }
 
   public static ObjectId GetProfileStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.ProfileStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.ProfileStyles, transaction, styleName, "Profile style");
   }
 
   public static ObjectId GetSurfaceStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.SurfaceStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.SurfaceStyles, transaction, styleName, "Surface style");
   }
 
   public static ObjectId GetAlignmentLabelSetId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.LabelSetStyles.AlignmentLabelSetStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.LabelSetStyles.AlignmentLabelSetStyles, transaction, styleName, "Alignment label set");
   }
 
   public static ObjectId GetProfileLabelSetId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.LabelSetStyles.ProfileLabelSetStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.LabelSetStyles.ProfileLabelSetStyles, transaction, styleName, "Profile label set");
   }
 
   public static ObjectId GetProfileViewStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
     var styles = CivilObjectUtils.GetPropertyValue<object>(civilDoc.Styles, "ProfileViewStyles");
     return styles != null
-      ? GetStyleId(styles, transaction, styleName)
+      ? GetStyleId(styles, transaction, styleName, "Profile view style")
       : ObjectId.Null;
   }
 
@@ -100,37 +100,37 @@ public static class LookupUtils
     var labelSetStyles = civilDoc.Styles.LabelSetStyles;
     var bandSetStyles = CivilObjectUtils.GetPropertyValue<object>(labelSetStyles, "ProfileViewBandSetStyles");
     return bandSetStyles != null
-      ? GetStyleId(bandSetStyles, transaction, bandSetName)
+      ? GetStyleId(bandSetStyles, transaction, bandSetName, "Profile view band set")
       : ObjectId.Null;
   }
 
   public static ObjectId GetParcelStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.ParcelStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.ParcelStyles, transaction, styleName, "Parcel style");
   }
 
   public static ObjectId GetParcelAreaLabelStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.LabelStyles.ParcelLabelStyles.AreaLabelStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.LabelStyles.ParcelLabelStyles.AreaLabelStyles, transaction, styleName, "Parcel area label style");
   }
 
   public static ObjectId GetSectionViewStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
-    return GetStyleId(civilDoc.Styles.SectionViewStyles, transaction, styleName);
+    return GetStyleId(civilDoc.Styles.SectionViewStyles, transaction, styleName, "Section view style");
   }
 
   public static ObjectId GetSectionViewBandSetId(CivilDocument civilDoc, Transaction transaction, string? bandSetName)
   {
     return string.IsNullOrWhiteSpace(bandSetName)
       ? ObjectId.Null
-      : GetStyleId(civilDoc.Styles.SectionViewBandSetStyles, transaction, bandSetName);
+      : GetStyleId(civilDoc.Styles.SectionViewBandSetStyles, transaction, bandSetName, "Section view band set");
   }
 
   public static ObjectId GetGroupPlotStyleId(CivilDocument civilDoc, Transaction transaction, string? styleName)
   {
     return string.IsNullOrWhiteSpace(styleName)
       ? ObjectId.Null
-      : GetStyleId(civilDoc.Styles.GroupPlotStyles, transaction, styleName);
+      : GetStyleId(civilDoc.Styles.GroupPlotStyles, transaction, styleName, "Group plot style");
   }
 
   public static string? GetFirstStyleName(object? collection, Transaction transaction)
@@ -149,7 +149,7 @@ public static class LookupUtils
     return null;
   }
 
-  // Unlike GetStyleId, never falls back to another style: a typo must not silently restyle objects.
+  // A typo must not silently restyle objects: never falls back to another style.
   public static ObjectId GetRequiredNamedStyleId(object collection, Transaction transaction, string styleName, string styleKind)
   {
     var available = new List<string>();
@@ -169,40 +169,19 @@ public static class LookupUtils
       available.Add(name);
     }
 
-    throw new JsonRpcDispatchException(
-      "CIVIL3D.OBJECT_NOT_FOUND",
-      $"{styleKind} '{styleName}' was not found. Available: {string.Join(", ", available)}.");
+    throw ResponseShapes.NotFound(styleKind, styleName, available);
   }
 
-  private static ObjectId GetStyleId(object collection, Transaction transaction, string? styleName)
+  // No name → first style of the collection (ObjectId.Null if it is empty). A name that does not
+  // exist throws OBJECT_NOT_FOUND instead of silently falling back to the first style.
+  private static ObjectId GetStyleId(object collection, Transaction transaction, string? styleName, string styleKind)
   {
-    var fallback = ObjectId.Null;
-
-    foreach (var objectId in EnumerateObjectIds(collection))
+    if (string.IsNullOrWhiteSpace(styleName))
     {
-      if (objectId == ObjectId.Null)
-      {
-        continue;
-      }
-
-      if (fallback == ObjectId.Null)
-      {
-        fallback = objectId;
-      }
-
-      if (string.IsNullOrWhiteSpace(styleName))
-      {
-        continue;
-      }
-
-      var style = transaction.GetObject(objectId, OpenMode.ForRead);
-      if (string.Equals(CivilObjectUtils.GetName(style), styleName, StringComparison.OrdinalIgnoreCase))
-      {
-        return objectId;
-      }
+      return EnumerateObjectIds(collection).FirstOrDefault(objectId => objectId != ObjectId.Null);
     }
 
-    return fallback;
+    return GetRequiredNamedStyleId(collection, transaction, styleName, styleKind);
   }
 
   private static IEnumerable<ObjectId> EnumerateObjectIds(object? collection)

@@ -101,42 +101,60 @@ Reunión semanal fija desde ahora. Checklist (orden del [`plan-de-trabajo.md`](p
   calcula → error claro en vez de falso éxito.
 - [x] Superficie desde nube de puntos `.las` (sin API: se lee el archivo; filtra clases, ralea en
   grilla). Probado con un `.las` sintético; falta uno real de ITZA (y LAZ no se lee).
-- [ ] Superficie desde DEM (`create_from_dem`): falta un archivo de prueba.
+- [x] Superficie desde DEM (`create_from_dem`): ✅ 11-26 con un GeoTIFF ficticio (`pruebas/superficies/dem-ficticio.tif`);
+  Civil 3D rechaza el ESRI ASCII `.asc` y ubica cada valor en la esquina de su celda (medio pixel corrido).
 - [x] Probar `drawing new` desde la pestaña «Inicio» — funciona (11-16).
 - [ ] **Versión:** decidido y hecho el 11-20: una DLL por versión (2026 .NET 8 + 2027 .NET 10) en un solo
-  bundle; probado en vivo en 2027 (barrido de tools OK, fix de redes). Falta: probar la DLL de 2026 tras
-  los cambios, `check_surface`/`check_alignment` en 2027, correr `build-kit.ps1` entero y actualizar la guía. Detalle en
+  bundle; probado en vivo en 2027 (barrido de tools OK, fix de redes). 11-25: DLL 2026 probada tras los cambios ✅,
+  guía (sección 8 de `investigacion.md`) reescrita ✅, `civil3d.ps1 -Version` ✅. Falta: probar la 1.2.2 en 2027
+  (`check_surface`/`check_alignment` incluidos) y correr `build-kit.ps1` entero (el 11-25 cortó por un error de compilación ya resuelto). Detalle en
   [`CAMBIOS_ITZA.md`](../CAMBIOS_ITZA.md) (10-26, estado 11-20).
 
 **Semana 2 — Corredores**
-- [ ] Obra lineal completa sobre una calle real de ITZA. (11-20: armada de cero la «Calle 3B» del
-  loteo — eje, rasante, ensamblaje, corredor, superficies y volúmenes ✅; falta una calle real de ITZA.)
+- [x] Obra lineal completa (11-20: «Calle 3B» ficticia — eje, rasante, ensamblaje, corredor, superficies y volúmenes ✅).
+  La calle real la prueba Joaquín con el kit.
 - [x] Ensamblajes: **elige del catálogo** ✅ y **usa uno existente** ✅; **diseñar uno nuevo** sin
   probar (no hay listado de catálogo ni import de `.pkt`). Detalle en [`CAMBIOS_ITZA.md`](../CAMBIOS_ITZA.md) 11-20.
-- [ ] Arreglar: `profile create_layout` (perfil vacío), `create_subassembly` ignora `subassemblyName`,
-  `assembly get` demasiado verboso.
+- [x] Arreglado 11-24: `create_subassembly` + `subassemblyName`, `profile create_layout` con `pvis` y
+  `assembly get` (solo parámetros reales). Detalle en [`CAMBIOS_ITZA.md`](../CAMBIOS_ITZA.md).
 - [x] Probado 11-20: secciones (líneas + vistas) y `target_mapping` get/set.
 - [x] Arreglado 11-20: `get_section_data` (devolvía vacío) y `create_sample_lines` (faltaba la estación final y
   fallaba un 2.º grupo por nombres duplicados). Probado en vivo.
-- [ ] `target_mapping_set` por lado (`subassemblyName`): plugin OK (`get` ya lo devuelve), pero falla el set: falta
-  declarar `subassemblyName` en los schemas de `targets` de `corridorDomain.ts` (~líneas 267 y 670; zod lo descarta).
-  Siguiente: agregarlo → `npm run build` → `/mcp` Reconnect → probar `Talud-Left` → `Calle 3 - Top` y verificar que
-  `Talud-Right` queda en `Terreno Natural`; revertir. Dibujo abierto: `corredores\calle3-semana2.dwg` (sin guardar, no se modificó nada).
-- [ ] `scripts/civil3d.ps1 -Compilar` aborta con «acad.exe sigue vivo» la primera vez (repetir anda).
-- [ ] Probar: regiones (`region_add`/`edit`), estilos del corredor.
+- [x] `target_mapping_set` por lado (`subassemblyName`): arreglado y probado en vivo 11-24 (solo cambia el lado
+  pedido). Detalle en [`CAMBIOS_ITZA.md`](../CAMBIOS_ITZA.md).
+- [x] `scripts/civil3d.ps1 -Compilar` abortaba con «acad.exe sigue vivo» la primera vez: arreglado 11-24 (el
+  cierre forzado vuelve a buscar `acad` en cada vuelta). Probado 1 vez con dibujo sin guardar; confirmar en las próximas.
+- [x] Probado 11-24: regiones `region_edit` (estaciones + frecuencia), `region_add` (con `targetSurface`: TN en los 2
+  taludes) y `region_delete`, sobre una copia de `calle3-semana2.dwg` — todo OK, el corredor queda `built`.
+- [x] Estilos del corredor: `corridor style_set` (estilo + code set style) y `style_get` resumido, probados en vivo 11-25.
+  Crear/editar estilos sigue en la Semana 4.
 
 **Semana 3 — Comandos empaquetados**
-- [ ] Lista de comandos mínimos que sí o sí tienen que andar.
-- [ ] Una orden → una sola aprobación (`civil3d_batch` o aprobación por paquete).
+- [x] Lista de comandos mínimos ([`manual/comandos-minimos.md`](manual/comandos-minimos.md)): 80 comandos, 76 probados en
+  vivo (11-26: las 11 filas 🟡 probadas con datos ficticios), 4 sin API. Joaquín la revisa con el kit.
+- [x] Una orden → una sola aprobación: `civil3d_batch` (11-25, probado en vivo; diseño en
+  [`semana3-aprobacion-por-paquete.md`](semana3-aprobacion-por-paquete.md)).
+- [ ] **Probar los permisos desde Claude Desktop con el kit** (lo que no le gustaba a Joaco: «Permitir» en cada paso),
+  con prompts reales de varios pasos. Objetivo: que solo pregunte `civil3d_request_approval` — «Permitir siempre» → no
+  pregunta más; «Permitir esta vez» → pregunta en cada orden que modifique el dibujo. Ver si la extensión `.mcpb` puede
+  traer las demás tools ya permitidas o si el usuario tiene que marcar «siempre» en cada una la primera vez. En Claude
+  Code ya está armado en `.claude/settings.json` del repo (todas las tools por nombre salvo `civil3d_request_approval`),
+  pero no rige mientras la config global tenga `"mcp__civil3d-mcp"` (decidir si se saca).
 
 **Semana 4 — Estilos y presentación**
-- [ ] Crear/editar estilos de objeto y etiqueta (colores, grosores), guardarlos e importarlos.
-- [ ] Láminas (layouts).
-- [ ] Caso inverso: terminar (etiquetar) un dibujo hecho por ITZA.
+- [x] Crear/editar estilos de objeto y etiqueta (colores, grosores), guardarlos e importarlos (11-25: objetos, etiquetas,
+  bandas en castellano con coma decimal, conjuntos de bandas y de etiquetas; probado en vivo con datos ficticios — ver
+  [`semana4-estilos.md`](semana4-estilos.md)). Falta solo la prueba con estilos/plantilla reales de ITZA (Joaquín).
+- [x] Láminas (layouts): serie planta + perfil, rótulo, `.dwt`, PDF (11-25, probado en vivo; ver
+  [`semana4-laminas.md`](semana4-laminas.md)). Sin API para view frames / sheet sets de Civil 3D.
+- [x] Caso inverso: etiquetar un dibujo hecho por otro (11-25: dibujo de HMK con estilos ITZA importados; 11-26:
+  etiquetas de perfil por acción ✅).
 
 **Semana 5 — Tuberías + manual**
-- [ ] Red de tuberías sobre un caso real: relevar qué falta.
-- [ ] **Manual de comandos v1.**
+- [x] Red de tuberías simulada (11-25: cloaca + pluvial + agua a presión, etiquetas, hidráulica, interferencias,
+  cómputo, vista de perfil con caños). Caso real: lo prueba Joaquín. 11-26: cuencas, caudales acumulados y piezas a
+  presión (conectar, nombrar, redimensionar) ✅.
+- [x] **Manual de comandos v1** ([`manual/manual-de-comandos-v1.md`](manual/manual-de-comandos-v1.md)); va en el kit.
 
 **Después**
 - [ ] PoC motor de cálculo → Civil 3D: SWMM → `civil3d_pipe`; luego HEC-RAS.
@@ -149,6 +167,39 @@ Reunión semanal fija desde ahora. Checklist (orden del [`plan-de-trabajo.md`](p
 - [ ] Reunión con Mino y Nacho (estructura legal).
 
 **Qué hacer ahora:**
+
+**▶ Retomar acá (11-27 tarde):** prueba en Claude Desktop hecha (1.2.6 → 1.2.7: tools rotas por tuplas; 4 prompts
+encadenados OK) y sus hallazgos arreglados en kit **1.2.8** `dist\kit\civil3D-mcp-itza-kit-1.2.8.zip` (`CAMBIOS_ITZA.md`
+11-27 tarde, [`kit/VERSIONES.md`](kit/VERSIONES.md)). Lo próximo, en orden:
+1. **Santi, en Claude Desktop:** copiar el `CivilMcpItza.bundle` del kit 1.2.8 a `%APPDATA%\Autodesk\ApplicationPlugins\`
+   (ya está instalado en esta máquina), reinstalar `civil3d-mcp-itza-1.2.8.mcpb` (Configuración → Aplicación de escritorio →
+   Extensiones, arrastrarlo y habilitarla) y repetir uno de los prompts del 11-27 (p. ej. «abrí el dibujo X y …»).
+   Pendiente de decidir: qué tools van preautorizadas (Semana 3, abajo) y si se saca `"mcp__civil3d-mcp"` de la config
+   global de Claude Code.
+2. **Más rondas de prueba «como usuario» en Claude Desktop** (método del 11-27, el que más bugs encontró): extensión
+   instalada desde el kit, Civil 3D abierto con una copia `…-pruebas.dwg`, y prompts encadenados de un dominio por vez
+   pidiendo «sin preguntarme en el medio» y «decime qué falló o te pareció raro». Pegar las respuestas acá → anotar
+   fallas e inconsistencias (nombres de parámetros distintos, datos que no devuelve, mensajes confusos, límites) en
+   `CAMBIOS_ITZA.md` y arreglarlas en tanda con kit nuevo. Ya cubierto: estilos de superficie, parcelas, alineamiento +
+   perfil + secciones, QC + láminas. Falta: redes (gravedad y presión), corredores/ensamblajes, puntos COGO, etiquetas,
+   superficies (crear, editar, volúmenes), hidrología, cubicación, `orchestrate` sin dibujo.
+3. ✅ 11-27: kit 1.2.8 entregado a Joaquín (WhatsApp). Pedirle que valide `manual/comandos-minimos.md` y los K mínimos DNV.
+4. ✅ 11-26: pendientes técnicos del 11-25 noche hechos y probados en vivo (entrada 11-26 de `CAMBIOS_ITZA.md`: cuencas +
+   caudales acumulados, conectar/nombrar/redimensionar piezas a presión, etiquetas de perfil por acción, `unsavedChanges`,
+   manifiesto del `.mcpb`). 11-26 tarde: cerrados también todos los pendientes de código (`CAMBIOS_ITZA.md` 11-26 tarde;
+   Pendientes = solo límites sin API). Kit **1.2.6** armado: la prueba final es solo probar.
+
+000. **Auditoría de cierre Semana 1 y 2 (11-24/25):** las 4 tandas implementadas, re-auditadas y probadas en vivo en 2026
+   ([`auditoria/2026-11-24/pruebas-en-vivo.md`](auditoria/2026-11-24/pruebas-en-vivo.md)). ✅ 11-25: bugs medios/altos de
+   la re-auditoría arreglados y probados en vivo ([`auditoria/2026-11-24/cambios-2/`](auditoria/2026-11-24/cambios-2/)) +
+   `docs:generate`. 11-25 tarde: 5 agentes (kit + 2027 + DEM + accesos directos + ecuaciones + ensamblaje nuevo;
+   `civil3d_batch`; estilos; manual `proyecto/manual/`; 40 bajos), integrado, probado en vivo y **kit 1.2.3** armado
+   ([`kit/VERSIONES.md`](kit/VERSIONES.md)). 11-25 noche: 4 agentes más (láminas, estilos 2, bugs, tuberías +
+   etiquetado + ensayo general), integrado y probado en vivo: **kit 1.2.4, el que hay que pasarle a Joaquín**.
+   Sigue: (1) instalación del kit 1.2.4 probada desde el zip (plugin + servidor de la extensión, ver `VERSIONES.md`);
+   falta la interfaz de Claude Desktop: instalar el `.mcpb` y los permisos (Semana 3, abajo), lo hace Santi; (2) mandarle el kit a Joaquín para que lo pruebe con casos reales (calle, canales, `.las`, red, plantilla de
+   lámina) y anotarlo en `VERSIONES.md`; (3) validar con él `manual/comandos-minimos.md` y pedirle los K mínimos DNV;
+   (4) pendientes de la entrada «11-25 noche» de `CAMBIOS_ITZA.md`.
 00. **Acciones rotas (11-20):** ✅ `detention stage_storage` arreglada (área/volumen exactos desde el TIN, `seedPoint` opcional; 2026 y 2027). `grading criteria_list` arreglada (4 criterios del «Basic Set»). `grading group_create` **no es viable** por COM ni .NET (no existe `GradingGroup` en ninguna API; solo el diálogo `AeccCreateGradingGroup`), así que todo el dominio de grupos/gradings queda pendiente; ver `CAMBIOS_ITZA.md`, sección 10-26. Vitest: correr desde `C:\` en mayúscula (pasan 472/473; falla `security_boundary` por `LasReader.cs:40`).
 0. **Tareas de la reunión del 11-05** (arriba), empezando por plan de trabajo, versión y estilos.
 1. **Esperar el caso real de Joaco:** superficie de canales + generar una sección, con las

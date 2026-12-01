@@ -57,6 +57,7 @@ internal static class JsonRpcProtocol
     "CIVIL3D.API_ERROR" => -32050,
     "CIVIL3D.TRANSACTION_FAILED" => -32051,
     "CIVIL3D.COMMAND_FAILED" => -32052,
+    "CIVIL3D.INTERNAL_ERROR" => -32603,
     _ => -32000,
   };
 
@@ -64,5 +65,6 @@ internal static class JsonRpcProtocol
   {
     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     WriteIndented = false,
+    Converters = { new RoundingDoubleConverter(), new RoundingSingleConverter() },
   };
 }

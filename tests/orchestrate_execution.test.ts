@@ -200,11 +200,10 @@ describe("civil3d_orchestrate execution", () => {
 
     expect(executeRegisteredToolMock).toHaveBeenCalledWith(
       "civil3d_pressure_network_get_info",
-      expect.objectContaining({
-        name: "WM-1",
-        networkName: "WM-1",
-      }),
+      expect.objectContaining({ name: "WM-1" }),
     );
+    // Route params the tool does not take (networkName here) would fail under CIVIL3D_STRICT_PARAMS.
+    expect(executeRegisteredToolMock.mock.calls[0][1]).not.toHaveProperty("networkName");
     expect(response.status).toBe("executed");
     expect(response.selectedTool).toBe("civil3d_pressure_network_get_info");
   });

@@ -24,7 +24,7 @@ public static class QuantityCommands
     _ = PluginRuntime.GetRequiredString(parameters, "name");
     throw new JsonRpcDispatchException(
       "CIVIL3D.API_ERROR",
-      "Corridor material quantities are exposed through SampleLineGroup QTO material lists, not Corridor baseline properties. A sample-line group and material-list identifier are required; no zero quantities were returned.");
+      "Corridor material quantities are exposed through SampleLineGroup QTO material lists, not Corridor baseline properties. Use civil3d_section material_list_create + material_volumes; no zero quantities were returned.");
   }
 
   // -------------------------------------------------------------------------
@@ -80,6 +80,7 @@ public static class QuantityCommands
       var totalLength = 0.0;
       var pipeCount = 0;
       var breakdown = new Dictionary<string, (double Length, int Count)>(StringComparer.OrdinalIgnoreCase);
+      var units = CivilObjectUtils.LinearUnits(database);
 
       foreach (var pipeId in GetChildObjectIds(networkObj, "GetPipeIds", "PipeIds", "Pipes", "PipeCollection"))
       {
@@ -91,12 +92,17 @@ public static class QuantityCommands
         totalLength += length;
         pipeCount++;
 
-        // Build breakdown key
+        var sizeLabel = units switch
+        {
+          "meters" => $"Ø{diameter * 1000.0:F0}mm",
+          "feet" => $"Ø{diameter * 12.0:F0}in",
+          _ => $"Ø{diameter:0.###}",
+        };
         var key = "All";
         if (groupBySize && groupByMaterial)
-          key = $"{material} Ø{diameter:F0}mm";
+          key = $"{material} {sizeLabel}";
         else if (groupBySize)
-          key = $"Ø{diameter:F0}mm";
+          key = sizeLabel;
         else if (groupByMaterial)
           key = material;
 
@@ -149,18 +155,24 @@ public static class QuantityCommands
       foreach (var pipeId in GetChildObjectIds(networkObj, "GetPipeIds", "PipeIds", "Pipes"))
       {
         var pipe = transaction.GetObject(pipeId, OpenMode.ForRead);
-        var length = GetRequiredEngineeringDouble(pipe, $"pressure pipe '{CivilObjectUtils.GetName(pipe)}' length", "Length3D", "Length2D", "Length");
+        var length = GetRequiredEngineeringDouble(pipe, $"pressure pipe '{CivilObjectUtils.GetName(pipe)}' length", "Length3DCenterToCenter", "Length2DCenterToCenter", "Length3D", "Length2D", "Length");
         var diameter = GetRequiredEngineeringDouble(pipe, $"pressure pipe '{CivilObjectUtils.GetName(pipe)}' diameter", "InnerDiameter", "OuterDiameter", "Diameter", "InnerDiameterOrWidth");
-        var material = GetAnyString(pipe, "Material", "PipeFamily", "PartFamilyName", "PartDescription") ?? "Unknown";
+        var material = GetAnyString(pipe, "PartDescription", "PipeFamily", "PartFamilyName", "Material") ?? "Unknown";
 
         totalLength += length;
         pipeCount++;
 
+        var sizeLabel = CivilObjectUtils.LinearUnits(database) switch
+        {
+          "meters" => $"Ø{diameter * 1000.0:F0}mm",
+          "feet" => $"Ø{diameter * 12.0:F0}in",
+          _ => $"Ø{diameter:0.###}",
+        };
         var key = "All";
         if (groupBySize && groupByMaterial)
-          key = $"{material} Ø{diameter:F0}mm";
+          key = $"{material} {sizeLabel}";
         else if (groupBySize)
-          key = $"Ø{diameter:F0}mm";
+          key = sizeLabel;
         else if (groupByMaterial)
           key = material;
 
@@ -487,7 +499,7 @@ public static class QuantityCommands
     _ = PluginRuntime.GetRequiredString(parameters, "corridorName");
     throw new JsonRpcDispatchException(
       "CIVIL3D.API_ERROR",
-      "Civil 3D 2026 QTO material lists belong to SampleLineGroup objects. Corridor baselines do not expose GetMaterials/GetMaterialQuantities; no empty or zero-valued material list was fabricated.");
+      "Civil 3D 2026 QTO material lists belong to SampleLineGroup objects. Use civil3d_section material_list_create + material_volumes; no empty or zero-valued material list was fabricated.");
   }
 
   // -------------------------------------------------------------------------
@@ -500,7 +512,7 @@ public static class QuantityCommands
     var designSurfaceName = PluginRuntime.GetRequiredString(parameters, "designSurface");
     var startStation = PluginRuntime.GetOptionalDouble(parameters, "startStation");
     var endStation = PluginRuntime.GetOptionalDouble(parameters, "endStation");
-    if (startStation.HasValue || endStation.HasValue || !string.IsNullOrWhiteSpace(PluginRuntime.GetOptionalString(parameters, "alignmentName")))
+    if (startStation.HasValue || endStation.HasValue)
       throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", "Station-clipped earthwork requires sample lines/QTO. The managed TinVolumeSurface API computes whole-surface volume only; no station-volume approximation was used.");
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
@@ -573,17 +585,18 @@ public static class QuantityCommands
 
   private static IEnumerable<ObjectId> GetChildObjectIds(AcDbObject owner, params string[] memberNames)
   {
+    var seen = new HashSet<ObjectId>();
     foreach (var memberName in memberNames)
     {
       var methodResult = CivilObjectUtils.InvokeMethod(owner, memberName);
       foreach (var objectId in CivilObjectUtils.ToObjectIds(methodResult))
       {
-        if (objectId != ObjectId.Null) yield return objectId;
+        if (objectId != ObjectId.Null && seen.Add(objectId)) yield return objectId;
       }
       var propVal = CivilObjectUtils.GetPropertyValue<object>(owner, memberName);
       foreach (var objectId in CivilObjectUtils.ToObjectIds(propVal))
       {
-        if (objectId != ObjectId.Null) yield return objectId;
+        if (objectId != ObjectId.Null && seen.Add(objectId)) yield return objectId;
       }
     }
   }

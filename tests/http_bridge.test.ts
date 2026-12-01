@@ -29,6 +29,9 @@ vi.mock("../src/tools/civil3d_orchestrate.js", () => ({
 import { startHttpBridge } from "../src/httpBridge.js";
 import { Civil3DRpcError } from "../src/utils/SocketClient.js";
 import { currentAbortSignal } from "../src/utils/requestContext.js";
+import { readFileSync } from "node:fs";
+
+const packageVersion = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -123,7 +126,7 @@ describe("httpBridge", () => {
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({
         bridge: "ok",
-        versions: { application: "1.2.1", mcpSdk: expect.any(String), node: expect.any(String) },
+        versions: { application: packageVersion, mcpSdk: expect.any(String), node: expect.any(String) },
       });
       expect(executeOrchestratorMock).not.toHaveBeenCalled();
     });

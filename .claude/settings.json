@@ -1,5 +1,40 @@
 {
   "permissions": {
-    "allow": ["mcp__civil3d-mcp"]
+    "allow": [
+      "mcp__civil3d-mcp__civil3d_alignment",
+      "mcp__civil3d-mcp__civil3d_assembly",
+      "mcp__civil3d-mcp__civil3d_batch",
+      "mcp__civil3d-mcp__civil3d_coordinate_system",
+      "mcp__civil3d-mcp__civil3d_corridor",
+      "mcp__civil3d-mcp__civil3d_cost_estimation",
+      "mcp__civil3d-mcp__civil3d_detention",
+      "mcp__civil3d-mcp__civil3d_docs",
+      "mcp__civil3d-mcp__civil3d_drawing",
+      "mcp__civil3d-mcp__civil3d_geometry",
+      "mcp__civil3d-mcp__civil3d_grading",
+      "mcp__civil3d-mcp__civil3d_health",
+      "mcp__civil3d-mcp__civil3d_help",
+      "mcp__civil3d-mcp__civil3d_hydrology",
+      "mcp__civil3d-mcp__civil3d_intersection",
+      "mcp__civil3d-mcp__civil3d_job",
+      "mcp__civil3d-mcp__civil3d_orchestrate",
+      "mcp__civil3d-mcp__civil3d_parcel",
+      "mcp__civil3d-mcp__civil3d_pipe",
+      "mcp__civil3d-mcp__civil3d_plan_production",
+      "mcp__civil3d-mcp__civil3d_point",
+      "mcp__civil3d-mcp__civil3d_preview_action",
+      "mcp__civil3d-mcp__civil3d_profile",
+      "mcp__civil3d-mcp__civil3d_project",
+      "mcp__civil3d-mcp__civil3d_qc",
+      "mcp__civil3d-mcp__civil3d_quantity_takeoff",
+      "mcp__civil3d-mcp__civil3d_section",
+      "mcp__civil3d-mcp__civil3d_sight_distance",
+      "mcp__civil3d-mcp__civil3d_slope_analysis",
+      "mcp__civil3d-mcp__civil3d_standards",
+      "mcp__civil3d-mcp__civil3d_superelevation",
+      "mcp__civil3d-mcp__civil3d_surface",
+      "mcp__civil3d-mcp__civil3d_survey",
+      "mcp__civil3d-mcp__civil3d_workflow"
+    ]
   }
 }

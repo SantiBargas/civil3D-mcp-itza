@@ -535,77 +535,8 @@ public static class QcCommands
       try
       {
         var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForRead);
-        var findings = new List<Dictionary<string, object?>>();
-
-        var generalProperties = CivilObjectUtils.InvokeMethod(surface, "GetGeneralProperties");
-        var minElevation = CivilObjectUtils.GetPropertyValue<double?>(generalProperties, "MinimumElevation") ?? 0;
-        var maxElevation = CivilObjectUtils.GetPropertyValue<double?>(generalProperties, "MaximumElevation") ?? 0;
-        var numberOfPoints = CivilObjectUtils.GetPropertyValue<int?>(generalProperties, "NumberOfPoints") ?? 0;
-        var numberOfTriangles = CivilObjectUtils.GetSurfaceTriangleCount(surface);
-
-        var elevationRange = maxElevation - minElevation;
-        if (elevationRange > spikeThreshold * 10)
-        {
-          findings.Add(new Dictionary<string, object?>
-          {
-            ["severity"] = "warning",
-            ["type"] = "surface_large_elevation_range",
-            ["surfaceName"] = name,
-            ["elevationRange"] = elevationRange,
-            ["minElevation"] = minElevation,
-            ["maxElevation"] = maxElevation,
-            ["message"] = $"Surface '{name}': elevation range {elevationRange:F2} may indicate spike data (min={minElevation:F2}, max={maxElevation:F2}).",
-          });
-        }
-
-        if (numberOfPoints == 0)
-        {
-          findings.Add(new Dictionary<string, object?>
-          {
-            ["severity"] = "error",
-            ["type"] = "surface_no_points",
-            ["surfaceName"] = name,
-            ["message"] = $"Surface '{name}' has no data points.",
-          });
-        }
-
-        if (numberOfTriangles == 0 && numberOfPoints > 2)
-        {
-          findings.Add(new Dictionary<string, object?>
-          {
-            ["severity"] = "error",
-            ["type"] = "surface_no_triangles",
-            ["surfaceName"] = name,
-            ["numberOfPoints"] = numberOfPoints,
-            ["message"] = $"Surface '{name}' has {numberOfPoints} points but no triangles — surface may need rebuilding.",
-          });
-        }
-
-        // Check for flat surface (zero elevation range with points present)
-        if (numberOfPoints > 2 && numberOfTriangles > 0 && elevationRange < flatTriangleThreshold)
-        {
-          findings.Add(new Dictionary<string, object?>
-          {
-            ["severity"] = "warning",
-            ["type"] = "surface_flat_or_constant_elevation",
-            ["surfaceName"] = name,
-            ["elevationRange"] = elevationRange,
-            ["flatTriangleThreshold"] = flatTriangleThreshold,
-            ["message"] = $"Surface '{name}': elevation range {elevationRange:F4} is below flat-triangle threshold {flatTriangleThreshold:F4}. All triangles may be flat.",
-          });
-        }
-
-        // Check for datum issues (elevations near zero when they shouldn't be)
-        if (numberOfPoints > 0 && Math.Abs(minElevation) < 0.001 && Math.Abs(maxElevation) < 0.001)
-        {
-          findings.Add(new Dictionary<string, object?>
-          {
-            ["severity"] = "warning",
-            ["type"] = "surface_possible_datum_issue",
-            ["surfaceName"] = name,
-            ["message"] = $"Surface '{name}': all elevations near zero — possible datum/units issue.",
-          });
-        }
+        var qc = CheckSurface(surface, spikeThreshold, flatTriangleThreshold);
+        var (numberOfPoints, numberOfTriangles, minElevation, maxElevation, findings) = (qc.NumberOfPoints, qc.NumberOfTriangles, qc.MinElevation, qc.MaxElevation, qc.Findings);
 
         return new Dictionary<string, object?>
         {
@@ -628,6 +559,87 @@ public static class QcCommands
       }
     });
   }
+
+  // Shared by qcCheckSurface and qcReportGenerate so the report never disagrees with the single check.
+  private static SurfaceQc CheckSurface(CivilSurface surface, double spikeThreshold, double flatTriangleThreshold)
+  {
+    var name = surface.Name;
+    var findings = new List<Dictionary<string, object?>>();
+
+    var generalProperties = CivilObjectUtils.InvokeMethod(surface, "GetGeneralProperties");
+    var minElevation = CivilObjectUtils.GetPropertyValue<double?>(generalProperties, "MinimumElevation") ?? 0;
+    var maxElevation = CivilObjectUtils.GetPropertyValue<double?>(generalProperties, "MaximumElevation") ?? 0;
+    var numberOfPoints = CivilObjectUtils.GetPropertyValue<int?>(generalProperties, "NumberOfPoints") ?? 0;
+    var numberOfTriangles = CivilObjectUtils.GetSurfaceTriangleCount(surface);
+
+    var elevationRange = maxElevation - minElevation;
+    if (elevationRange > spikeThreshold * 10)
+    {
+      findings.Add(new Dictionary<string, object?>
+      {
+        ["severity"] = "warning",
+        ["type"] = "surface_large_elevation_range",
+        ["surfaceName"] = name,
+        ["elevationRange"] = elevationRange,
+        ["minElevation"] = minElevation,
+        ["maxElevation"] = maxElevation,
+        ["message"] = $"Surface '{name}': elevation range {elevationRange:F2} may indicate spike data (min={minElevation:F2}, max={maxElevation:F2}).",
+      });
+    }
+
+    if (numberOfPoints == 0)
+    {
+      findings.Add(new Dictionary<string, object?>
+      {
+        ["severity"] = "error",
+        ["type"] = "surface_no_points",
+        ["surfaceName"] = name,
+        ["message"] = $"Surface '{name}' has no data points.",
+      });
+    }
+
+    if (numberOfTriangles == 0 && numberOfPoints > 2)
+    {
+      findings.Add(new Dictionary<string, object?>
+      {
+        ["severity"] = "error",
+        ["type"] = "surface_no_triangles",
+        ["surfaceName"] = name,
+        ["numberOfPoints"] = numberOfPoints,
+        ["message"] = $"Surface '{name}' has {numberOfPoints} points but no triangles — surface may need rebuilding.",
+      });
+    }
+
+    // Check for flat surface (zero elevation range with points present)
+    if (numberOfPoints > 2 && numberOfTriangles > 0 && elevationRange < flatTriangleThreshold)
+    {
+      findings.Add(new Dictionary<string, object?>
+      {
+        ["severity"] = "warning",
+        ["type"] = "surface_flat_or_constant_elevation",
+        ["surfaceName"] = name,
+        ["elevationRange"] = elevationRange,
+        ["flatTriangleThreshold"] = flatTriangleThreshold,
+        ["message"] = $"Surface '{name}': elevation range {elevationRange:F4} is below flat-triangle threshold {flatTriangleThreshold:F4}. All triangles may be flat.",
+      });
+    }
+
+    // Check for datum issues (elevations near zero when they shouldn't be)
+    if (numberOfPoints > 0 && Math.Abs(minElevation) < 0.001 && Math.Abs(maxElevation) < 0.001)
+    {
+      findings.Add(new Dictionary<string, object?>
+      {
+        ["severity"] = "warning",
+        ["type"] = "surface_possible_datum_issue",
+        ["surfaceName"] = name,
+        ["message"] = $"Surface '{name}': all elevations near zero — possible datum/units issue.",
+      });
+    }
+
+    return new SurfaceQc(numberOfPoints, numberOfTriangles, minElevation, maxElevation, findings);
+  }
+
+  private sealed record SurfaceQc(int NumberOfPoints, int NumberOfTriangles, double MinElevation, double MaxElevation, List<Dictionary<string, object?>> Findings);
 
   // -------------------------------------------------------------------------
   // qcCheckLabels
@@ -746,10 +758,10 @@ public static class QcCommands
 
   public static Task<object?> QcReportGenerateAsync(JsonObject? parameters)
   {
-    var outputPath = PluginRuntime.GetRequiredString(parameters, "outputPath");
+    var outputPath = PluginRuntime.GetOptionalString(parameters, "outputPath");
     var overwrite = PluginRuntime.GetOptionalBool(parameters, "overwrite") ?? false;
     var includeAlignments = PluginRuntime.GetOptionalBool(parameters, "includeAlignments") ?? true;
-    var includeProfiles = PluginRuntime.GetOptionalBool(parameters, "includeProfiles") ?? false;
+    var includeProfiles = PluginRuntime.GetOptionalBool(parameters, "includeProfiles") ?? true;
     var includeCorridors = PluginRuntime.GetOptionalBool(parameters, "includeCorridors") ?? true;
     var includePipeNetworks = PluginRuntime.GetOptionalBool(parameters, "includePipeNetworks") ?? true;
     var includeSurfaces = PluginRuntime.GetOptionalBool(parameters, "includeSurfaces") ?? true;
@@ -770,6 +782,7 @@ public static class QcCommands
         var totalViolations = 0;
         var checksRun = 0;
         var sectionsIncluded = new List<string>();
+        var allFindings = new List<Dictionary<string, object?>>();
 
         // Alignments
         if (includeAlignments)
@@ -813,22 +826,48 @@ public static class QcCommands
           foreach (ObjectId surfId in civilDoc.GetSurfaceIds())
           {
             var surface = CivilObjectUtils.GetRequiredObject<CivilSurface>(transaction, surfId, OpenMode.ForRead);
-            var gp = CivilObjectUtils.InvokeMethod(surface, "GetGeneralProperties");
-            var npts = CivilObjectUtils.GetPropertyValue<int?>(gp, "NumberOfPoints") ?? 0;
-            var ntri = CivilObjectUtils.GetSurfaceTriangleCount(surface);
-            if (npts == 0)
+            var qc = CheckSurface(surface, 10.0, 0.01);
+            if (qc.Findings.Count == 0)
+              sb.AppendLine($"  [OK] {surface.Name} (pts={qc.NumberOfPoints}, tri={qc.NumberOfTriangles})");
+            foreach (var finding in qc.Findings)
             {
-              sb.AppendLine($"  [ERROR] {surface.Name}: no data points");
-              totalViolations++;
+              sb.AppendLine($"  [{(Equals(finding["severity"], "error") ? "ERROR" : "WARN")}] {finding["message"]}");
+              allFindings.Add(finding);
             }
-            else if (ntri == 0)
+            totalViolations += qc.Findings.Count;
+          }
+          sb.AppendLine();
+        }
+
+        if (includeProfiles)
+        {
+          checksRun++;
+          sectionsIncluded.Add("profiles");
+          sb.AppendLine("--- PROFILE CHECKS ---");
+          foreach (ObjectId alignId in civilDoc.GetAlignmentIds())
+          {
+            var alignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, alignId, OpenMode.ForRead);
+            foreach (ObjectId profileId in alignment.GetProfileIds())
             {
-              sb.AppendLine($"  [ERROR] {surface.Name}: {npts} pts but no triangles — rebuild required");
-              totalViolations++;
-            }
-            else
-            {
-              sb.AppendLine($"  [OK] {surface.Name} (pts={npts}, tri={ntri})");
+              var profile = CivilObjectUtils.GetRequiredObject<Profile>(transaction, profileId, OpenMode.ForRead);
+              if (profile.Length <= 0)
+              {
+                var finding = new Dictionary<string, object?>
+                {
+                  ["severity"] = "error",
+                  ["type"] = "profile_empty",
+                  ["alignmentName"] = alignment.Name,
+                  ["profileName"] = profile.Name,
+                  ["message"] = $"Profile '{profile.Name}' ({alignment.Name}) has no length.",
+                };
+                sb.AppendLine($"  [ERROR] {finding["message"]}");
+                allFindings.Add(finding);
+                totalViolations++;
+              }
+              else
+              {
+                sb.AppendLine(FormattableString.Invariant($"  [OK] {profile.Name} ({alignment.Name}, {profile.StartingStation:F2}–{profile.EndingStation:F2}, length={profile.Length:F2})"));
+              }
             }
           }
           sb.AppendLine();
@@ -917,17 +956,28 @@ public static class QcCommands
         sb.AppendLine($"  SUMMARY: {totalViolations} violation(s) across {checksRun} check(s)");
         sb.AppendLine("=======================================================");
 
-        var canonicalOutputPath = FileBoundary.WriteAllTextAtomic(
-          outputPath, sb.ToString(), Encoding.UTF8, overwrite, ".txt");
-
-        return new Dictionary<string, object?>
+        var result = new Dictionary<string, object?>
         {
-          ["outputPath"] = canonicalOutputPath,
+          ["outputPath"] = null,
           ["checksRun"] = checksRun,
           ["totalViolations"] = totalViolations,
           ["sectionsIncluded"] = sectionsIncluded,
+          ["findings"] = allFindings,
           ["reportGenerated"] = true,
         };
+        if (!string.IsNullOrWhiteSpace(outputPath))
+        {
+          var asJson = outputPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+          var content = asJson
+            ? System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions { WriteIndented = true })
+            : sb.ToString();
+          result["outputPath"] = FileBoundary.WriteAllTextAtomic(outputPath, content, Encoding.UTF8, overwrite, ".txt", ".json");
+        }
+        else
+        {
+          result["reportText"] = sb.ToString();
+        }
+        return result;
       }
       catch (JsonRpcDispatchException)
       {

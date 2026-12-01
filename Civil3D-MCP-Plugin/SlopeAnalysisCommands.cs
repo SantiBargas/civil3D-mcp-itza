@@ -22,11 +22,24 @@ public static class SlopeAnalysisCommands
     var cutSlopeRatio = PluginRuntime.GetOptionalDouble(parameters, "cutSlopeRatio") ?? 2.0;
     var fillSlopeRatio = PluginRuntime.GetOptionalDouble(parameters, "fillSlopeRatio") ?? 3.0;
     var benchWidth = PluginRuntime.GetOptionalDouble(parameters, "benchWidth") ?? 0.0;
-    var benchHeightInterval = PluginRuntime.GetOptionalDouble(parameters, "benchHeightInterval") ?? 20.0;
+    var benchHeightIntervalInput = PluginRuntime.GetOptionalDouble(parameters, "benchHeightInterval");
     var stationStart = PluginRuntime.GetOptionalDouble(parameters, "stationStart");
     var stationEnd = PluginRuntime.GetOptionalDouble(parameters, "stationEnd");
     var stationInterval = PluginRuntime.GetOptionalDouble(parameters, "stationInterval") ?? 10.0;
-    var roadwayHalfWidth = PluginRuntime.GetOptionalDouble(parameters, "roadwayWidth") ?? 0.0;
+    var roadwayHalfWidth = (PluginRuntime.GetOptionalDouble(parameters, "roadwayWidth") ?? 0.0) / 2.0;
+
+    // A silent fallback to "the first profile/surface" produced plausible but false cut/fill.
+    if (string.IsNullOrWhiteSpace(profileName) || string.IsNullOrWhiteSpace(surfaceName))
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "calculateSlopeGeometry requires 'profileName' (design profile) and 'surfaceName' (existing ground).");
+    }
+
+    if (benchWidth > 0 && benchHeightIntervalInput is not > 0)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "benchWidth > 0 requires a positive benchHeightInterval (drawing units).");
+    }
+
+    var benchHeightInterval = benchHeightIntervalInput ?? 0.0;
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
@@ -42,23 +55,11 @@ public static class SlopeAnalysisCommands
         throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", "No alignment found in drawing.");
 
       // Resolve profile
-      Profile? profile = null;
-      if (!string.IsNullOrWhiteSpace(profileName))
-        profile = FindProfileByName(alignment, transaction, profileName!);
-
-      if (profile == null)
-        profile = GetFirstProfile(alignment, transaction, preferFinishedGrade: true);
-
-      // Resolve surface
-      CivilSurface? surface = null;
-      if (!string.IsNullOrWhiteSpace(surfaceName))
-        surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, surfaceName!, OpenMode.ForRead);
-
-      if (surface == null)
-        surface = GetFirstSurface(civilDoc, transaction);
-
-      if (profile == null || surface == null)
-        throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", "Could not resolve profile or surface.");
+      var profile = FindProfileByName(alignment, transaction, profileName!)
+        ?? throw new JsonRpcDispatchException(
+          "CIVIL3D.OBJECT_NOT_FOUND",
+          $"Profile '{profileName}' was not found on alignment '{alignment.Name}'.");
+      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, surfaceName!, OpenMode.ForRead);
 
       var alignLen = alignment.Length;
       var startSta = stationStart ?? alignment.StartingStation;
@@ -200,16 +201,6 @@ public static class SlopeAnalysisCommands
     return null;
   }
 
-  private static CivilSurface? GetFirstSurface(CivilDocument civilDoc, Transaction transaction)
-  {
-    foreach (ObjectId id in civilDoc.GetSurfaceIds())
-    {
-      return CivilObjectUtils.GetRequiredObject<CivilSurface>(transaction, id, OpenMode.ForRead);
-    }
-
-    return null;
-  }
-
   private static Profile? FindProfileByName(Alignment alignment, Transaction transaction, string name)
   {
     foreach (ObjectId id in alignment.GetProfileIds())
@@ -222,22 +213,5 @@ public static class SlopeAnalysisCommands
     }
 
     return null;
-  }
-
-  private static Profile? GetFirstProfile(Alignment alignment, Transaction transaction, bool preferFinishedGrade)
-  {
-    Profile? first = null;
-    foreach (ObjectId id in alignment.GetProfileIds())
-    {
-      var profile = CivilObjectUtils.GetRequiredObject<Profile>(transaction, id, OpenMode.ForRead);
-      first ??= profile;
-      if (preferFinishedGrade && (profile.Name.Contains("FG", StringComparison.OrdinalIgnoreCase)
-        || profile.Name.Contains("Design", StringComparison.OrdinalIgnoreCase)))
-      {
-        return profile;
-      }
-    }
-
-    return first;
   }
 }

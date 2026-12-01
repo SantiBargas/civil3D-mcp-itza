@@ -35,7 +35,8 @@ public static class LasReader
     double gridSpacing,
     bool keepLowest,
     int maxPoints,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    Func<double, double, bool>? includeXY = null)
   {
     using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
     using var reader = new BinaryReader(stream);
@@ -128,6 +129,12 @@ public static class LasReader
         matched++;
         var x = BitConverter.ToInt32(buffer, offset) * scaleX + offsetX;
         var y = BitConverter.ToInt32(buffer, offset + 4) * scaleY + offsetY;
+        // Clipping before thinning keeps maxPoints about the clipped area, not the whole file.
+        if (includeXY != null && !includeXY(x, y))
+        {
+          continue;
+        }
+
         var z = BitConverter.ToInt32(buffer, offset + 8) * scaleZ + offsetZ;
         var ix = (long)Math.Floor((x - minX) / gridSpacing);
         var iy = (long)Math.Floor((y - minY) / gridSpacing);

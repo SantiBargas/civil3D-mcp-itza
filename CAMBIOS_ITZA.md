@@ -11,6 +11,280 @@ Formato: una sección por día (MM-DD), lo más nuevo arriba. Cada cambio dice *
 
 ---
 
+## 11-27 tarde (2026) — arreglos de la prueba en Claude Desktop (v1.2.8)
+
+Santi probó en Desktop 4 prompts encadenados (estilos; parcelas; alineamiento + perfil + secciones; QC + lámina). Todo
+funcionó; Desktop reportó fallas de uso, arregladas así:
+
+- **`civil3d_drawing open`** (`filePath`, `readOnly`): no había forma de abrir un `.dwg` existente. Plugin
+  `openDrawing` (`DocumentCollection.Open`; si ya está abierto lo activa, `alreadyOpen`). Rutas: las de importación
+  (Documentos, Escritorio, `CIVIL3D_*_ROOTS`). **`civil3d_orchestrate` sin dibujo** ya no corta con `NO_DRAWING`:
+  `getProjectContext` devuelve contexto vacío y planifica (p. ej. «abrí tal dibujo»).
+- **`plan_production layout_list`** (plugin `listLayouts`: página, dispositivo, cantidad de ventanas). Antes los nombres
+  salían de un mensaje de error.
+- **`layout_create paperSize`** (`A4`…`A0`, apaisado) — antes se ignoraba. **`scale`** documentado como denominador N de 1:N.
+- **Escala automática de ventanas:** en plantillas métricas la escala «1:1000» es 1 mm = 1 m (relación 1), así que
+  `AvailableScaleDenominators` la leía como 1:1 y el máximo era «1:5»; ahora toma N del nombre «1:N». En vivo: Terreno
+  Natural en 380 × 257 mm → eligió 1:750 solo.
+- **`qc generate_report`:** usa el mismo chequeo de superficie que `check_surface` (helper `CheckSurface`; antes decía
+  0 problemas con la superficie «Diseño» plana), suma sección de perfiles (por defecto activada), devuelve `findings`,
+  `outputPath` opcional (sin él devuelve `reportText`) y acepta `.json`.
+- **Alias de parámetros** (`src/tools/paramAliases.ts`): `name` → `siteName` (`create_site`/`delete_site`), `name` →
+  `newName` (`style_create`, `label_style_create`, `band_style_create`), `alignmentName`/`surfaceName` → `name`
+  (`check_alignment`/`check_surface`). Nunca pisan el parámetro canónico.
+- **`request_approval`/`preview_action`:** si `parameters` no trae `action`, se completa con la acción pedida (mismo
+  fingerprint que la llamada real, como ya hacía `batch`); el error queda solo si se contradicen, con mensaje claro.
+- **Handles devueltos:** `create_from_surface` (perfil), `create_sample_lines` (grupo + cada línea), vistas de sección
+  (nombre + handle de cada una).
+- **Estilos nuevos:** `CreateBy` = usuario de Windows (antes «Autodesk, Inc.» copiado del estilo base).
+- **Límites de API (verificados en la metadata de `AeccDbMgd.dll`):** `StyleBase.ModifiedBy`, `DateCreated` y
+  `DateModified` son de solo lectura (quedan las del estilo base); `SectionViewGroup.Name` no tiene setter (el grupo
+  de vistas queda con el nombre genérico de Civil 3D). No se ofrecen parámetros para eso.
+- **Sin cambio:** vistas de sección debajo del punto de inserción con `placement: "draft"` es el comportamiento de
+  Civil 3D en colocación borrador.
+- **Estado:** compila, 591 tests OK (test nuevo `tests/desktop_feedback_2026_11_27.test.ts`), probado en vivo en
+  Civil 3D 2026 por JSON-RPC directo (open, listLayouts, QC sin archivo y `.json`, perfil/líneas/vistas con handles,
+  estilo con autor, lámina A3 por `paperSize`, ventana con escala automática). Kit 1.2.8 armado. Falta: probarlo
+  desde Claude Desktop.
+
+## 11-27 (2026) — primera prueba en Claude Desktop: 3 tools no cargaban (v1.2.7)
+
+- **Bug:** al instalar el `.mcpb` 1.2.6 en Claude Desktop, `civil3d_parcel`, `civil3d_section` y
+  `civil3d_plan_production` no se cargaban («error en su definición»). Causa: son las únicas que usaban
+  `z.tuple([x, y])`, que genera `items: [ {...}, {...} ]` (tuplas de draft-07); Claude Desktop valida con JSON
+  Schema 2020-12 y descarta la tool. Claude Code la tolera, por eso nunca se vio. **Fix:** `src/tools/xyPoint.ts`
+  (`XyPointSchema = z.array(z.number()).length(2)`), usado en los tres dominios; la entrada sigue siendo `[x, y]`.
+  Test nuevo `tests/tool_schema_compat.test.ts` (falla si algún schema vuelve a tener `items` como array); el
+  generador de muestras de `ts_cs_contract.test.ts` ahora respeta `.length(n)`.
+- **Nombre con versión:** `package-claude-extension.mjs` pone `display_name` = «Civil 3D MCP (ITZA) <versión>», para ver
+  en Desktop qué versión hay instalada.
+- **LEEME del kit:** el doble clic en el `.mcpb` no lo abre Claude Desktop; se instala desde Configuración → Aplicación de
+  escritorio → Extensiones (arrastrar el archivo o Configuración avanzada → Instalar extensión…) y después hay que
+  **habilitarla** con su interruptor. «Subir plugin» (pantalla Plugins) no sirve: solo acepta `.zip/.plugin/.skill/.md`.
+- **Estado:** compila, 587 tests OK, kit 1.2.7 armado (DLL 1.2.7.0 en 2026 y 2027, `.mcpb` sin tuplas). Falta: Santi
+  reinstala bundle + `.mcpb` 1.2.7 y repite los prompts en Desktop.
+
+## 11-26 tarde (2026) — cierre de todos los pendientes de código (v1.2.6)
+
+Todo probado en vivo en Civil 3D 2026 sobre `pruebas/tuberias/loteo-tuberias-pruebas-2.dwg` (copia) y barrido en 2027
+(17 pasos en un `civil3d_batch` + guardar).
+- **`validate_pressure_network`** (era un error fijo): puertos libres de accesorios/válvulas y piezas sueltas = error;
+  puntas de caño libres = aviso; tapada solo si se pasa `minCoverDepth`/`maxCoverDepth` (sin criterio no hay «válido»
+  falso). ✅ detecta la derivación libre de la T, la válvula suelta y el caño 2 con 0,871 < 0,9.
+- **`check_interference clearance`** (estaba fijo en 0). ✅ 0 → 10 conflictos, 5 m → 31.
+- **`qc check_pipe_network`**: `minSlope`/`maxSlope` en % (como `hydraulic_analysis`). ✅ 1,5 % marca los caños al 1 %.
+- **Comandos inexistentes (nombres verificados en `c3d.cuix`):** `data_shortcut_sync` mandaba `SynchronizeReferences`
+  → `AeccSynchronizeReferences`, y ahora espera el fin (`RunCommandAsync`) y vuelve a listar lo desactualizado;
+  `data_shortcut_reference` lanzaba `CreateSurfaceReference` y similares → reescrito por API (`DataShortcutManager`:
+  acceso publicado + `CreateReference`); SSA: `ExportSSA`/`ImportSSA`/`AnalyzeGravityNetwork` →
+  `AeccExportStormSewerData`/`AeccImportStormSewerData`/`AeccAnalyzeNetwork` (siguen sin esperar: abren diálogo).
+  ✅ publicar → referenciar en un dibujo nuevo → sincronizar (`completed`, nada desactualizado).
+- **`civil3d_parcel delete` / `delete_site`** (nuevas): la parcela no se puede borrar (eNotApplicable) → se borran por COM
+  sus lados exclusivos (si todos son compartidos, error); el sitio, por `Document.Sites.Remove` con la transacción del
+  plugin cerrada (`Site.Erase` y `AeccSite.Delete` dan «no aplicable»); con parcelas o ejes pide `force`. ✅ 2026 y 2027.
+- **`civil3d_standards label_move`** (nueva): `moves[{handle, x/y | dx/dy, rotation°, reset}]`, valida todo antes de mover.
+  ✅ relativo, absoluto y `reset`; las etiquetas de estructura no aceptan giro → error claro.
+- **Huella del dibujo:** `drawing info` suma `handSeed` y `modelSpaceEntities` → una aprobación ya no sirve después de
+  crear bloques, etiquetas o entidades de AutoCAD. ✅ cambia con una polilínea sola.
+- **`extract_contours`** dibujaba sin aprobación (capacidad solo `generate`) → `create`. ✅ pide aprobación
+  (`APPROVAL_REQUIRED`).
+- **Menores:** `hydraulic_analysis` con tolerancia 1e-4 en pendiente/tapada; cabezales (`StructInletOutlet`) con
+  `sumpElevation: null` (daba −0,88) y estructuras nulas sin cotas. ✅
+- **Probados sin cambios:** desempate de puertos de la T (elige 0 y 1), job `surface_las_import`, `selected_objects_info`
+  con 2 cuencas seleccionadas, ensamblaje de cero (2 carriles + cordón), `sample_line_group_delete` (5 líneas y 5 vistas).
+- **Corrección de lo anotado a la mañana:** el `.asc` sí importa (50×50); Civil 3D rechaza solo grillas muy chicas.
+- **Pendientes** (al final de este archivo): limpiados; quedan solo límites sin API.
+- **Estado:** `tsc` limpio, vitest 586/586, plugin 2026/2027 sin advertencias.
+
+## 11-26 (2026) — pendientes del 11-25 noche (sin versión nueva todavía)
+
+- **`drawing save` → `info` seguía en `unsavedChanges: true`:** el `DBMOD` se limpiaba dentro del lock del documento y al
+  soltarlo Civil 3D lo volvía a marcar. Ahora se limpia después, en contexto de aplicación (`DrawingCommands.cs`).
+  ✅ en vivo: `save` y `save` con `saveAs`, con el dibujo modificado antes → `info` en `false`.
+- **Manifiesto del `.mcpb` con 4 tools:** `package-claude-extension.mjs` arma `tools` levantando el servidor compilado en
+  memoria (`InMemoryTransport` + `listTools`): 35 tools, primera oración de cada descripción. ✅ probado el listado
+  (falta armar un kit para verlo en Claude Desktop).
+- **`resize_pressure_pipe`** era un error fijo («no expone resize»): la API sí tiene `PressurePart.SwapPartSize`.
+  ✅ en vivo: Ø150 → Ø250 mm, devuelve `before`/`pipe`, tapada recalculada.
+- **Redes a presión, conectar y nombrar** (`civil3d_pipe`): `connect_pressure_parts` (`partName` caño/accesorio/válvula,
+  `pipeName`, `partPort`/`pipePort` opcionales: si faltan, el puerto libre más cercano), `disconnect_pressure_part`
+  (`port` opcional = todos), `rename_pressure_part` (nombre único en la red; el setter es `Entity.Name` porque
+  `PressurePart` redeclara `Name` de solo lectura). `get_pressure_pipe/fitting_properties` devuelven `connections`
+  (puerto, posición, a qué y a qué puerto). ✅ en vivo: T conectada a los dos caños por los puertos de paso (0 y 1),
+  Civil 3D reorienta la pieza sola; desconectar todos los puertos; renombrar la válvula a «VE-01». Arreglado en vivo: un
+  puerto de caño libre da una posición sin sentido (`gapBefore` 11 km) → para caños se usan las puntas (0 inicio, 1 fin);
+  con puertos casi empatados (T: 0,1250 vs 0,1275 m) gana el de menor número, así el paso le gana a la derivación
+  (este desempate, sin reprobar). En una T conviene pasar `partPort`.
+- **Etiquetas de perfil por acción** (`civil3d_standards profile_label_add`): un grupo de etiquetas por tipo
+  (`major_station`/`minor_station` con `increment`, `horizontal_geometry_point`, `grade_break`, `line`, `curve`,
+  `crest_curve`, `sag_curve`) en una vista, sin conjunto. `label_add objectType profile labelType label_set` (fallaba
+  con «does not expose a writable label set») ahora aplica el conjunto en la vista con `profileViewName`. ✅ en vivo: `grade_break`, `major_station` (20 m) +
+  `minor_station` (5 m), `minor_station` sin principal → error claro; `label_add` con «Complete Label Set» → 4 grupos.
+- **Cuencas** (`civil3d_hydrology`): `create_catchment` (`Catchment.Create` con borde `{x,y}[]`, grupo que se crea si
+  falta, superficie, estilo opcional, `runoffCoefficient`, `timeOfConcentration`, descarga en `networkName` +
+  `structureName` vía `ReferenceDischargeObjectId`); `accumulate_flows` (método racional con una intensidad: C·A de las
+  cuencas por estructura de descarga, acumulado aguas abajo en orden topológico — sentido de cada caño de la punta alta
+  a la baja; error si hay lazos —, caudal por caño en m³/s o cfs y `perPipeDesignFlows` listo para `size_network`).
+  ✅ en vivo en la cloaca (CU-1 0,3 ha C 0,6 → BC-1; CU-2 0,156 ha C 0,4 → BC-2b; i = 100 mm/h): CL-1 0,050, CL-2b
+  0,01733, CL-2 y CL-3 0,06733 m³/s con C ponderado 0,532 — igual a la cuenta a mano. Arreglado en vivo: la API pide el
+  borde cerrado (se repite el primer vértice) y **bug viejo**: `list_catchments`/`get_catchment_group` daban siempre
+  vacío porque se pedía `GetCatchmentIds`, que no existe (el método es `CatchmentGroup.GetAllCatchmentIds`).
+- **Verificado en vivo sin cambios de código:** `style_edit` devuelve solo `changes` + `summary`; `title` de
+  `band_style_edit` cambia la etiqueta del título (`band_style_get` → «Cotas y progresivas»); `automate_profile_view`
+  agrega caños y estructuras a la vista y su rango llega a 96,35 (fondo de la cloaca).
+- **Arreglo de paso:** `CommandDispatcher.cs` tenía 3 rutas de perfil duplicadas (`profileViewList`,
+  `profileViewDelete`, `profileEditPvi`) que no dejaban compilar el plugin.
+- **Barrido de las filas 🟡 de `proyecto/manual/comandos-minimos.md` con datos ficticios (11-26):** quiebre desde una
+  polilínea 3D, eje con R 80 + clotoides 20/20, eje desde polilínea, eje desplazado (−10 = izquierda: en curva a la
+  izquierda sale más corto), `add_curve`/`edit_pvi` (mover; K 10 → L 40 con A 4 %)/`add_pvi`/`delete_pvi` (un error
+  deshace todo), `catalog_list`, `assembly edit`, `view_group_create` (5 vistas), `earthwork_summary`, `export_to_csv`
+  (128 filas), `size_network` (D requerido = Manning a sección llena), `delete_pipe`/`delete_structure`, DEM: todo ✅.
+  Arreglado en vivo:
+  - `add_contours` fallaba siempre sin parámetros: Civil 3D exige `maximumDistance > weedingDistance` y los dos
+    valían 0 → default 100 (el del diálogo) y validación con mensaje claro (`SurfaceItzaCommands.cs`).
+  - `create_polyline` descartaba la cota (schema TS 2D y C# con `Point2d`): ahora `elevation`, o la misma `z` en todos
+    los puntos; `z` distintas → error que manda a `create_3dpolyline` (`geometryDomain.ts`, `AcadCommands.cs`).
+    ✅ las dos formas → `add_contours` da 100–101 m sin curvas en cota 0.
+  - `size_network` con `applyChanges` fallaba («not valid due to the current state»): el plugin cambiaba la pieza y
+    después intentaba un resize exacto al nominal del nombre, que no coincide con el diámetro interior. Si viene
+    `newPartName`, ya no redimensiona (`PipeNetworkCommands.cs`). ✅ CL-1 → Ø250, CL-2/CL-3 → Ø300.
+  - `create_from_dem`: el ESRI ASCII `.asc` lo rechaza Civil 3D («The DEM file is invalid», 3 variantes); GeoTIFF float32
+    ficticio ✅ (121 puntos, cotas exactas, cada valor en la esquina inferior izquierda de su celda).
+- **No hecho:** unificar formatos de unidades (sigue diferido: riesgo alto, beneficio cosmético).
+- **Estado:** `tsc` limpio, vitest 586/586, plugin compilado (0 advertencias) en el bundle, todo lo de arriba probado
+  en vivo salvo el manifiesto en Claude Desktop y el desempate de puertos; pruebas en
+  `proyecto/pruebas/tuberias/loteo-tuberias-pruebas-2.dwg` (copia; borrar al terminar).
+
+## 11-25 noche (2026) — segunda tanda de agentes: semanas 4 y 5 + bugs (v1.2.4)
+
+- **Qué:** 4 agentes, integrados y probados en vivo en 2026 (tabla «Integración de la segunda tanda» al final de
+  `proyecto/auditoria/2026-11-24/pruebas-en-vivo.md`):
+  - **Láminas** (`civil3d_plan_production`): `plan_profile_sheets_create` (serie planta + perfil por tramos, planta
+    girada al eje, rótulo con marcadores, `.dwt`), `layout_viewport_add`, `layout_title_block`, `layout_get`;
+    `sheet_publish_pdf` respeta `paperSize`/`plotStyleTable`; sin API para view frames / Create Sheets / sheet sets.
+    Detalle: [`proyecto/semana4-laminas.md`](proyecto/semana4-laminas.md).
+  - **Estilos 2** (`civil3d_standards`): `band_style_*`, `band_set_*`, `label_set_*` (en perfil emulado: la API no aplica
+    conjuntos), estado arrastrado/líder/borde, `decimalSeparator` (`AP`↔`AC`); `style_create/edit` devuelven solo cambios.
+    Detalle: sección 5 de [`proyecto/semana4-estilos.md`](proyecto/semana4-estilos.md).
+  - **Bugs:** `get_section_data` descarta puntos fuera de la superficie (`noData`, `pointsOutsideSource`); `civil3d.ps1`
+    cierra «Recuperación del dibujo» y no dice «listo» si queda un diálogo; `health` con `hostIdle`/`modalDialogs`;
+    `assembly get` espejado (`Subassembly.Run`); `civil3d_batch` completa `action`; códigos `APPROVAL_REQUIRED/INVALID`;
+    undo de operaciones del plugin solo experimental (`CIVIL3D_MCP_UNDO_GROUPS=true`). Detalle:
+    `proyecto/auditoria/2026-11-24/cambios-2/bugs-en-vivo.md`.
+  - **Agente Civil 2** (ya en la entrada 11-24/25): red de tuberías simulada, etiquetado de un dibujo de HMK con estilos
+    ITZA, ensayo general de una calle ficticia; arreglos de tuberías e hidrología.
+- **Al integrar:** `size_network` tomaba la pendiente (fracción) como % (elegía 450 mm en vez de ~200);
+  `automate_profile_view` ahora agrega los caños a la vista (`addPipeNetworkToProfileView`). En vivo salieron 3 más:
+  `get_section_data` leía `CorridorSurfaceId` en secciones que no son de corredor (excepción), `sheet_publish_pdf` a
+  una carpeta inexistente daba `ePageCancelled` (ahora la crea), y `title` de banda no cambiaba el título visible
+  (ahora también edita la etiqueta del título; sin reprobar). Todos arreglados.
+- **Estado:** `tsc` limpio, vitest 586/586 (también strict), plugin 2026/2027 en el bundle, kit **1.2.4**
+  ([`proyecto/kit/VERSIONES.md`](proyecto/kit/VERSIONES.md)). `build-kit.ps1` frena si el zip de la versión ya existe.
+- **Kit 1.2.4 probado desde el zip (sin la interfaz de Claude Desktop):** zip en carpeta limpia → bundle del kit en
+  `%APPDATA%\Autodesk\ApplicationPlugins` (Civil 3D carga 1.2.4.0) → servidor del `.mcpb` arrancado solo con un cliente
+  MCP (35 tools, lecturas y una escritura por `civil3d_batch` con una aprobación). Quedó instalado el bundle del kit (la
+  próxima `civil3d.ps1 -Compilar` lo pisa). Detalle en `proyecto/kit/VERSIONES.md`.
+- **Pendiente:** `unsavedChanges` en `drawing info` tras guardar (cosmético); manifiesto del `.mcpb` lista solo 4 tools; crear cuencas y acumular caudales; conectar
+  y nombrar piezas de redes a presión; etiquetas de perfil por acción; probar el kit desde cero y los permisos en Claude
+  Desktop; plantilla de lámina y casos reales de ITZA (los prueba Joaquín).
+
+## 11-25 (2026) — Semana 4: crear, editar e importar estilos (primera tanda)
+
+- **Qué:** `civil3d_standards` suma `style_create` (copia un estilo de objeto con `CopyAsSibling` y le aplica
+  ediciones de visualización), `style_edit` (color, grosor, tipo y escala de línea, capa y visibilidad por vista y
+  componente; `createLayers` opcional) y `style_import` (estilos de objeto o de etiqueta desde otro `.dwg`/`.dwt`
+  con `StyleBase.ExportTo` desde una base lateral; `conflict` skip/overwrite/rename). `style_get` trae `display`
+  completo; `objectType` suma `parcel`, `feature_line`, `sample_line`, `profile_view`, `section_view`.
+  `label_style_create/edit`: 18 tipos de etiqueta más (superficie, eje, perfil, punto, generales), `color`/`lineweight`
+  en textos y líneas, `addComponents`/`removeComponents`, `layer` y `textStyle` del estilo. Archivo nuevo
+  `StyleEditCommands.cs`; cambios en `LabelStyleCommands.cs`, `LabelBatchCommands.cs`, `StyleCommands.cs`,
+  `CommandDispatcher.cs`, `standardsDomain.ts`; tests `tests/style_editing.test.ts`.
+- **Por qué:** pedido principal de Joaco el 11-05 («horas y horas solo en etiquetas»). Qué permite la API y qué no,
+  con firmas verificadas en la metadata: [`proyecto/semana4-estilos.md`](proyecto/semana4-estilos.md).
+- **Estado:** compila (0 errores), `tsc` limpio, vitest 50 archivos / 549 tests. **Sin probar en vivo** (lista de
+  pruebas en la sección 4 de `semana4-estilos.md`).
+
+---
+
+## 11-24/25 (2026) — auditoría de cierre de semanas 1 y 2 + 4 tandas de arreglos (v1.2.2)
+
+- **Qué:** 7 agentes auditaron el código (165+ hallazgos), otros 7 implementaron las 4 tandas (A solo TS, B robustez del
+  plugin, C build/versiones, D funcionalidad) y 7 re-auditaron. Detalle por dominio, sin duplicarlo acá:
+  plan [`proyecto/auditoria/2026-11-24/README.md`](proyecto/auditoria/2026-11-24/README.md), registros en `cambios/`,
+  re-auditoría en `reauditoria/`, pruebas en vivo en `pruebas-en-vivo.md`.
+- **Lo principal:** huella de aprobación sobre parámetros normalizados + aviso de claves desconocidas (`CIVIL3D_STRICT_PARAMS`
+  existe; desde el 11-25 ya no rompe las rutas de `orchestrate`); JSON compacto; estilo inexistente → error con
+  disponibles; redondeo global a 6 decimales; errores con tipo; ~30 acciones nuevas (superficies: límites/quiebres desde
+  entidades, superficie de volumen con factores, pegar/subir/renombrar; perfiles: curva vertical por PVI, eje con radios
+  por PI, bandas; corredores: bordes/quiebres/voladizo en superficies, `style_set`, `baseline_add/delete`,
+  `feature_lines_export`, `rebuild:false`; secciones: catálogo de subensamblajes, material lists y volúmenes);
+  `civil3d.ps1 -Version 2026|2027` compila las dos DLL antes de cerrar Civil 3D.
+- **Arreglado en las pruebas en vivo (11-25):** `material_list_create` (CutFill no acepta superficies Base/Compare → default
+  `Earthwork`) y `extract_contours` (la API arrancaba en la cota mínima y nunca había maestras → `ExtractContours(low, high, interval)`).
+- **Estado:** `tsc` limpio, vitest 556/556, plugin 2026 y 2027 compilan y están en el bundle. Probado en vivo en 2026: ver
+  `pruebas-en-vivo.md` (todo ✅ salvo los dos arreglados). Sin probar en 2027.
+- **Cierre limpio de Civil 3D (11-25, probado en vivo):** cerrar la ventana preguntaba «¿Guardar cambios?» aunque el
+  dibujo estuviera guardado (la pestaña queda con `*` recién abierta), el script forzaba a los 45 s y al reabrir salía
+  «Recuperación del dibujo» (los dos había que cerrarlos a mano). Ahora el plugin tiene `quitApplication` (cierra los
+  dibujos sin guardar y llama `Application.Quit()`) y `civil3d.ps1` lo manda primero por TCP; después de Quit la ventana
+  se va en segundos pero `acad.exe` queda vivo sin ventana varios minutos, así que el script lo mata en ese punto (eso
+  ya no dispara el aviso de recuperación). Cierre en ~6 s, sin cuadros. Si el plugin no responde, sigue el camino viejo.
+- **Arreglos de la re-auditoría (11-25, probados en vivo en 2026):** los medios/altos y varios bajos baratos; registro por
+  dominio en `proyecto/auditoria/2026-11-24/cambios-2/`, pruebas al final de `pruebas-en-vivo.md`. TS: `create_3dpolyline`
+  conserva la Z (orden del `z.union`), orchestrate filtra las claves que la acción no acepta (`pickArgsForTool`: strict ya no
+  rompe rutas), `workflow grading_surface_volume` solo `tin_volume` + factores, contrato separa `required-not-sent` de
+  `optional-not-sent`, `alignment_editing.test.ts` sobre los schemas reales, `docs:generate` + limpieza de `docs/tools.md` y
+  README. C#: `get_section_data` sin estaciones da solo el resumen (`maxSections`/`startIndex` para paginar) y `surfaces`
+  inexistente da error; `material_list_create` exige fuentes muestreadas; corredores: `replaceBoundary` (default true,
+  `removedBoundaries`), `rebuild:false` respetado en `surface_add/edit`, `unassignedTargets` solo de superficie; superficies:
+  `delete`/`style_set`/`analysis_generate` permitidos sobre accesos directos, tope de muestras en `get_elevation_along`;
+  perfiles: `EnsureCurvesFit` (solape de curvas, también por K) en `create_layout`/`edit_pvi`, rango de estaciones raw
+  (`StartingStation + Length`); errores con listas acotadas («Nearest …; range …», `FormatAvailable`).
+  **Encontrados en vivo:** `GetSectionSources()` con el grupo en lectura tumba Civil 3D (`eNotOpenForWrite`) y el borde
+  `extents` de superficie de corredor nunca anduvo (el setter de `BoundaryType` lanza). Ambos arreglados.
+  `tsc` limpio, vitest 543/543 (también con strict).
+- **Accesos directos por API (11-25, agente Civil, probado en vivo en 2026):** `data_shortcut_create` y
+  `data_shortcut_create_reference` solo abrían el diálogo / devolvían `manual_step_required`. Ahora usan
+  `Autodesk.Civil.DataShortcuts.DataShortcuts` (`AeccDataShortcutMgd.dll`, por reflexión porque no está en `C_References`):
+  publicar = `SetWorkingFolder` + `CreateProjectFolder`/`SetCurrentProjectFolder` + `DataShortcutManager`
+  (`SetSelectItemAtIndex` + `SaveDataShortcutManager`); referencia = `CreateReference(host, dwg fuente, nombre, tipo)`.
+  `projectFolder` pasa por `FileBoundary` (export), `sourceFilePath` por import. Solo C# (`DataShortcutCommands.cs`), sin
+  cambio de `src/`. Pruebas al final de `pruebas-en-vivo.md`. Al integrar, la reflexión se movió a
+  `Civil3DCompatibility` (`InvokeDataShortcuts`, `GetDataShortcutsType`) para respetar `reflection_boundary.test.ts`.
+- **Bajos de la re-auditoría (11-25, agente, sin probar en vivo):** 40 arreglos chicos en TS, C#, scripts y tests; tabla
+  y lista de no hechos en [`cambios-2/bajos.md`](proyecto/auditoria/2026-11-24/cambios-2/bajos.md). Cambios visibles:
+  `alignment get` da `angleDegrees` + `azimuthDegrees` (ya no `bearing`); `point list` sin `limit` devuelve 500 y pagina;
+  `feature_line_get` tope de 1000 vértices; errores «… failed [CIVIL3D.X]: …» y código nuevo `FILE_IO_ERROR`; superficie
+  de volumen como entrada de volúmenes → `INVALID_INPUT`.
+- **Semana 3: `civil3d_batch` (11-25, agente, sin probar en vivo):** una aprobación para una lista de pasos (token atado a
+  la lista entera y a la huella del dibujo al aprobar; los pasos del propio paquete pueden cambiar el dibujo; frena en el
+  primer fallo y no deshace). Diseño en [`proyecto/semana3-aprobacion-por-paquete.md`](proyecto/semana3-aprobacion-por-paquete.md).
+  `.claude/settings.json` del repo: todas las tools por nombre salvo `civil3d_request_approval` (pendiente: la config
+  global con `"mcp__civil3d-mcp"` le gana; probar desde Claude Desktop).
+- **Probado en vivo tras integrar (11-25 tarde):** estilos (`style_create`/`edit`/`import`, `label_style_edit`),
+  `civil3d_batch` (3 pasos con 1 aprobación; corte en el medio bien reportado) y una muestra de los bajos: todo ✅
+  (tabla al final de `pruebas-en-vivo.md`). **Kit 1.2.3** armado (versión subida desde 1.2.2; registro nuevo en
+  [`proyecto/kit/VERSIONES.md`](proyecto/kit/VERSIONES.md)).
+- **Tuberías, etiquetado y ensayo general (11-25 noche, agente Civil 2, probado en vivo en 2026; solo C#):**
+  `check_interference` era un stub que siempre daba 0 → cálculo real (caños como cilindros por diámetro exterior,
+  estructuras como cilindros verticales fondo–tapa; caño-caño, caño-estructura y contra superficie, con `gap` y punto);
+  `add_many` serializa las estructuras después de los caños (`connectedPipes` y fondo reales); `get`/`get_pipe` dan
+  `invertIn`/`invertOut` (antes `null` + nota); `pipe_network_lengths` y `pressure_network_lengths` rotulan Ø en mm/in
+  (antes «Ø0mm»); `runoff_pipe_workflow` pasaba cfs como m³/s y mínimos imperiales en dibujos métricos; red a presión:
+  `get` sin duplicados, `length`/`coverDepth`/material reales, errores con listas y piezas disponibles;
+  `label_list_styles` con tipo desconocido da error con los tipos (antes `[]`); `create_sample_lines` con `interval`
+  fallaba si el largo del eje no era redondo (`PointNotOnEntity`, clamp de la última progresiva). Nuevo
+  `addPipeNetworkToProfileView` (sin ruta TS, sin probar). Archivos: `PipeNetworkCommands.cs`, `QuantityCommands.cs`,
+  `HydrologyCommands.cs`, `PressureNetworkCommands.cs`, `LabelCommands.cs`, `SectionCommands.cs`, `ProfileEditCommands.cs`
+  (`FindProfileViewByName` internal), `CommandDispatcher.cs`. Pruebas, pendientes de TS (`size_network` con pendiente en
+  fracción como %) y huecos al final de `proyecto/auditoria/2026-11-24/pruebas-en-vivo.md`.
+- **Pendiente:** mejoras chicas vistas en vivo (cada paso de `civil3d_batch` exige repetir `action` dentro de `parameters`;
+  token inválido sale como `INTERNAL_ERROR`; `style_create/edit` devuelven el `display` entero); bugs del agente Civil (`get_section_data` inventa
+  cotas fuera de la superficie, cuadro de «Recuperación del dibujo» que bloquea tras reabrir, `assembly get` sin espejar,
+  `unsavedChanges` tras guardar); K mínimos DNV con Joaco. Diferido: unificar formatos de unidades (42 sitios).
+- **Aprendido:** los subagentes en paralelo cortan por el límite de 5 h de uso (pasó 2 veces); se reanudan con
+  SendMessage, pero para los arreglos que siguen conviene trabajar en una sola sesión.
+
 ## 11-20 (2026) — semana 2 del plan: corredores (EN CURSO)
 
 Dibujo `proyecto/pruebas/corredores/calle3-semana2.dwg` (copia de la etapa 3 del loteo). Se armó **de
@@ -27,8 +301,17 @@ cero** una segunda calle «Calle 3B» (X=5160, 136,5 m, paralela a la Calle 3) s
 | `corridor create` con el ensamblaje ya existente «Calle 15 m» | ✅ **modo 2 (usar uno del dibujo)** |
 
 Fallas / límites vistos:
-- `create_subassembly` **ignora `subassemblyName`**: el nombre sale `Subassembly.<Clase>-<Lado>-<guid>`; para encadenar hay que copiarlo de la respuesta. Pasar siempre `attachTo`: con dos carriles, `attachPointIndex` solo es ambiguo.
-- `create_layout`: ver arriba (perfil vacío sin error).
+- ✅ 11-24: `create_subassembly` ignoraba `subassemblyName` (la acción solo leía `name` y zod lo descartaba; salía `Subassembly.<Clase>-<Lado>-<guid>`). Ahora `subassemblyName` es alias de `name` (`assemblyDomain.ts`); probado en vivo: `Carril` + `Both` → `Carril-Left`/`Carril-Right`. Pasar siempre `attachTo`: con dos carriles, `attachPointIndex` solo es ambiguo.
+- 11-24, solo prueba (sin cambios de código): `corridor region_edit`/`region_add` (con `targetSurface`)/`region_delete`
+  ✅ en vivo. Estilos del corredor: solo lectura (`standards style_list`/`style_get`); `style_get` vuelca propiedades
+  .NET genéricas; no hay asignación de estilo ni estilos de código → pendiente (Semana 4).
+- ✅ 11-24: `assembly get` volcaba en `parameters` ~90 propiedades .NET genéricas (`IsWriteEnabled`, `ColorIndex`…)
+  y ningún parámetro real. Ahora devuelve solo `ParamsDouble/Long/Bool/String` (mismas claves que `create_subassembly`
+  y `edit`) — `AssemblyCreationCommands.cs`. Probado en vivo: BasicLane → `Depth`, `Slope`, `Width`, `Side`, `Version`.
+- ✅ 11-24: `create_layout` creaba el perfil vacío (no aceptaba geometría; lo que se mandaba se descartaba). Nuevo
+  `pvis: [{station, elevation}]` opcional (`profileDomain.ts` + `ProfileCommands.cs`): se cargan con `AddPVI` en la
+  misma transacción; una estación fuera del alineamiento aborta sin crear nada. Probado en vivo: 3 PVI → `pviCount` 3,
+  cota 101 / −1 % en 150; estación 250 en eje de 0–200 → error y sin perfil.
 - `assembly get` vuelca ~60 propiedades de .NET por subensamblaje (miles de tokens); falta un modo resumido (solo nombre, lado y puntos).
 - `profile add_pvi` pide `station` (el schema de `request_approval` rechaza `pviStation`).
 - **Modo 3 (diseñar uno nuevo): sin probar** — no hay acción para listar el catálogo ni para importar un `.pkt` de Subassembly Composer; solo se parametrizan los del catálogo por `Key`.
@@ -43,14 +326,17 @@ Fallas / límites vistos:
 - `create_sample_lines`: el nombre de cada línea pasó de `SL-<est>` a `<grupo> <est>` porque Civil 3D exige
   nombres únicos en todo el dibujo: con `SL-<est>` un segundo grupo fallaba («Sample line name should not duplicate»). ✅
 - `corridor target_mapping_set`: nuevo campo opcional `subassemblyName` en cada target (coincide por
-  texto, p. ej. `"Left"` o `"Daylight*-Right"`); sin él sigue aplicando a todos. **Sin probar en vivo**.
+  texto, p. ej. `"Left"` o `"Daylight*-Right"`); sin él sigue aplicando a todos.
   11-20: `target_mapping_get` ya devuelve `subassemblyName` (plugin OK), pero el set falla con «Approval token
   does not match»: el schema de `targets` en `corridorDomain.ts` (~línea 267, tool `civil3d_corridor`) y el del
   tool suelto (~línea 670) **no declaran `subassemblyName`**, zod lo descarta y la huella del token cambia
-  (solo el schema de ~línea 155 lo tiene, pero no es el que valida). Fix pendiente: agregarlo en los dos,
-  `npm run build`, `/mcp` → Reconnect, probar `Talud-Left` → `Calle 3 - Top` y verificar que `Talud-Right` no cambia.
+  (solo el schema de ~línea 155 lo tiene, pero no es el que valida). 11-24: agregado en los dos schemas;
+  probado en vivo en `calle3-semana2.dwg`: `Talud-Left` → `Calle 3 - Top` aplicó solo a ese lado
+  (`Talud-Right` siguió en `Terreno Natural`) y se revirtió. ✅
 - `scripts/civil3d.ps1 -Compilar`: la primera vez que se cierra Civil 3D con ventana el script dice
-  «acad.exe sigue vivo» y aborta, aunque el proceso muere unos segundos después; basta repetir el comando. Falta arreglarlo (esperar con sondeo).
+  «acad.exe sigue vivo» y aborta, aunque el proceso muere unos segundos después; basta repetir el comando. 11-24: el cierre forzado
+  ahora sondea `Get-Process acad` cada 2 s (hasta 600 s) y mata cualquier `acad` que siga vivo, en vez de esperar
+  solo a los procesos del principio. Probado 1 vez con dibujo sin guardar: cerró a la primera (47 s). ✅ (confirmar)
 
 ### Secciones y `target_mapping` (mismo día, dibujo de arriba)
 
@@ -155,7 +441,7 @@ Además: `npx vitest run` falla en los 40 archivos («Cannot read properties of 
 
 - **Segundo barrido en 2027 (11-20, DLL con los fixes):** OK `check_surface`/`check_alignment` (4 triángulos, largos 60/62,83/60), `qc generate_report` (5 chequeos; `outputPath` debe estar dentro de las raíces permitidas, no sirve el scratchpad), `label_add_many` (áreas de parcela), `label_style_create`, layout + `layout_add_entities` + `sheet_publish_pdf` (PDF válido), superelevación `get`/`report`, `sight_distance calculate`, `slope_analysis`, detención `basin_size_calculate`, `cost_estimation`. No soportado en ninguna versión (no es regresión): `grading group_create` (la API .NET no expone `GradingGroup`, solo el tipo interno), `sheet_set_create` y `detention stage_storage` (el plugin lo declara sin API gestionada). Sin probar: `create_from_dem` (falta un archivo DEM), `label_add` suelto (pide `objectType`/`objectName`/`labelType`) y grading por criterios.
 - **Decisión 11-20: una DLL por versión** (2026 = .NET 8 contra `C_References`; 2027 = .NET 10 contra `C_References\2027`, copiada de `AutoCAD 2027\`, `ACA\`, `C3D\`; fuera de git). SDK .NET 10.0.404 instalado. Hecho y verificado en vivo: `.csproj` con propiedad `PluginTfm` (default `net8.0-windows`) y `Compile Remove="obj/**"`; el build de 2027 usa `-p:PluginTfm=net10.0-windows -p:Civil3DReferencesPath=../C_References/2027 -p:BaseIntermediateOutputPath=../obj-net10/` (`obj-*/` en `.gitignore`); `PackageContents.xml` con un bloque por versión (`Contents\2026\`, `Contents\2027\`, R25.1 / R26.0); `build-kit.ps1` compila las dos; `civil3d.ps1` copia a `Contents\2026`. Civil 3D 2027 corre sobre .NET 10.0.15 y carga `Contents\2027\Civil3DMcpPlugin.dll`. `TRUSTEDPATHS` de 2027 (`HKCU\...\R26.0\ACAD-A100:40A\Profiles\<<C3D_Metric>>` e `<<C3D_Imperial>>`) con las dos carpetas del bundle: así no sale el cartel «Archivo ejecutable no firmado» tras cada compilación. Otros carteles de Autodesk (asociación DWG → «No asociar»; «Profile MFE» → completar y Guardar) se cierran una vez. Cerrar 2027 a la fuerza evita el «¿Guardar cambios?».
-- **Fix en 2027:** `civil3d_pipe get/list` fallaban con «Retrieve attribute failed»: en 2027 `Network.StyleName`, `ReferenceSurfaceId`, `ReferenceAlignmentId` y `PartsListId` lanzan `CivilException` si el atributo no está asignado. Ahora `PipeNetworkCommands` los lee con `SafeStyleName`/`SafeObjectId` (devuelven null). Verificado en vivo en 2027. **Probado en 2026 (11-20, `civil3d.ps1 -Compilar -Abrir`):** el fix de redes funciona igual (`get`/`list` OK) y `check_surface` (0 triángulos con 4 reales) y `check_alignment` (longitud 0 en las entidades; `alignment get` también) fallan idéntico → son bugs previos del código, no de 2027 (lecturas por reflexión de `NumberOfTriangles` en `GetGeneralProperties` y de `Length` en la entidad). **Arreglados el 11-20:** `CivilObjectUtils.GetSurfaceTriangleCount` (triángulos desde `GetTinProperties()`, no `GetGeneralProperties()`) para `check_surface` y el QC consolidado, y `CivilObjectUtils.GetEntityLength` (si `Length` viene vacío usa `EndStation - StartStation`) para `check_alignment`, el QC consolidado y `alignment get`. Verificado en 2026: 4 triángulos, 0 hallazgos, entidades 60 / 62,83 / 60 m; la DLL de 2027 se recompiló y copió al bundle y al kit, sin probar en vivo en 2027. **Kit 11-20:** `build-kit.ps1` genera `dist\kit\civil3D-mcp-itza-kit-1.2.1.zip` con `Contents\2026\` (net8) y `Contents\2027\` (net10) + el `.mcpb`; textos del manifiesto y README de Claude Desktop dicen «2026 o 2027». Correrlo desde bash (`powershell.exe -File scripts/build-kit.ps1`): en la consola de PowerShell 5.1 el `npm warn` se toma como error. Pendiente: probar el kit instalado en una PC limpia (la de Joaquín) y revisar `docs/DEPLOYMENT.md` (sigue diciendo 2026).
+- **Fix en 2027:** `civil3d_pipe get/list` fallaban con «Retrieve attribute failed»: en 2027 `Network.StyleName`, `ReferenceSurfaceId`, `ReferenceAlignmentId` y `PartsListId` lanzan `CivilException` si el atributo no está asignado. Ahora `PipeNetworkCommands` los lee con `SafeStyleName`/`SafeObjectId` (devuelven null). Verificado en vivo en 2027. **Probado en 2026 (11-20, `civil3d.ps1 -Compilar -Abrir`):** el fix de redes funciona igual (`get`/`list` OK) y `check_surface` (0 triángulos con 4 reales) y `check_alignment` (longitud 0 en las entidades; `alignment get` también) fallan idéntico → son bugs previos del código, no de 2027 (lecturas por reflexión de `NumberOfTriangles` en `GetGeneralProperties` y de `Length` en la entidad). **Arreglados el 11-20:** `CivilObjectUtils.GetSurfaceTriangleCount` (triángulos desde `GetTinProperties()`, no `GetGeneralProperties()`) para `check_surface` y el QC consolidado, y `CivilObjectUtils.GetEntityLength` (si `Length` viene vacío usa `EndStation - StartStation`) para `check_alignment`, el QC consolidado y `alignment get`. Verificado en 2026: 4 triángulos, 0 hallazgos, entidades 60 / 62,83 / 60 m; la DLL de 2027 se recompiló y copió al bundle y al kit, sin probar en vivo en 2027. **Kit 11-20:** `build-kit.ps1` genera `dist\kit\civil3D-mcp-itza-kit-1.2.1.zip` con `Contents\2026\` (net8) y `Contents\2027\` (net10) + el `.mcpb`; textos del manifiesto y README de Claude Desktop dicen «2026 o 2027». Correrlo desde bash (`powershell.exe -File scripts/build-kit.ps1`): en la consola de PowerShell 5.1 el `npm warn` se toma como error. Pendiente: probar el kit instalado en una PC limpia (la de Joaquín) (`docs/DEPLOYMENT.md` ya está al día con 2026/2027; corregido en la auditoría 11-24).
 - **`detention stage_storage` implementado (11-20):** antes daba error («la API .NET no expone el área inundada a una cota»). Ahora `DetentionCommands.CalculateDetentionStageStorageAsync` lee los triángulos del TIN (`TinSurface.Triangles`, `Vertex1..3.Location`, `IsVisible`) y, por cada cota, recorta cada triángulo contra el plano z = cota: área exacta; el volumen acumulado integra el área exacta (A(z) es cuadrática por tramo → Simpson exacto), no promedia extremos. Respuesta: `table` con `elevation`/`area`/`incrementalVolume`/`cumulativeVolume`, `totalStorage`, `connectivity`, `notes`. **Zonas no conectadas:** sin `seedPoint` cuenta todo lo que esté bajo la cota (incluye bolsones aparte; queda avisado en `notes`); con `seedPoint {x, y}` (nuevo, en `detentionDomain.ts`) cuenta solo la región conectada a ese punto por aristas inundadas (arista con algún tramo bajo la cota). Si el punto está más alto que la cota, área 0. **Descarga (SI, m y m³/s, g = 9,81):** si se pasa `outletDiameter` (m, orificio: Q = Cd·A·√(2gH), H sobre el centro = fondo + D/2, Cd 0,6) o `weirLength` con `outletType: weir` (m, vertedero: Q = C·L·H^1,5, cresta en `bottomElevation`, C 1,84; antes el default era 3,33 imperial), cada fila suma `discharge`; `riser` y sin diámetro/largo → sin columna y una nota lo avisa. Verificado en 2027 contra cálculo a mano (orificio D=0,2 m a cota 10: 0,2627; vertedero L=2 m: 116,372); falta repetir en 2026 (misma DLL de código, se despliega en la tarea 2). Verificado en **2026 y 2027**: pozo piramidal 20×20 m, esquinas z=10, centro z=0 → área 25/100/225/400 m² y volumen 20,833/166,667/562,5/1333,333 m³ (analítico 4h² y 4h³/3, exacto); `compute_volume` contra un plano a z=10 da 1333,333 m³; superficie de dos pozos separados por una cresta → con `seedPoint` 100 m² a cota 5 y 1333,333 m³ a cota 10, sin él 200 m² y 2666,667 m³.
 - **Grading (11-20): `group_create` NO es viable por COM ni .NET.** Metadata verificada (no prueba y error) en `AeccDbMgd.dll` y `Autodesk.AECC.Interop.{Land,Roadway,Pipe,Survey,UiLand}.dll` de 2026 y 2027: no hay tipo `GradingGroup` gestionado ni COM (`IAeccSite` solo tiene Parcels/ParcelSegments/Alignments/FeatureLines; `Interop.Land` solo trae `IAeccGradingStyle(s)` y `IAeccSettings*Grading*`, que son configuración de comandos). Existe `Grading` en .NET pero sin constructor público ni fábrica; el grupo nativo (`AeccDbGradingGroup`) solo se crea con el comando interactivo `AeccCreateGradingGroup` (también hay `AeccCreateGrading`, `AeccCreateGradingCriteriaSet`; son diálogos). Por eso todo el dominio por grupo (`group_list/get/delete/volume/surface_create`, `list/get/create/delete` de gradings) estaba construido sobre una propiedad `Site.GradingGroups` que no existe: nunca pudo funcionar. Cambios: `group_create` ahora responde un error explícito (antes «Add method not found»), `group_list` agrega una `note` (puede venir vacío aunque haya grupos). Sin inventar: crear gradings con criterio queda **pendiente**; solo sería posible manejando los diálogos de `AeccCreateGradingGroup`/`AeccCreateGrading` por línea de comandos, **Probado el 11-20 en 2026** (automatización COM externa: `Document.SendCommand("_AeccCreateGradingGroup ")` con un dibujo métrico nuevo, con y sin un site creado antes): el comando se acepta pero no abre ningún diálogo (revisadas todas las ventanas de `acad.exe`, visibles y ocultas), no pide nada en la línea de comandos y deja a Civil 3D rechazando las llamadas COM (`RPC_E_CALL_REJECTED`) hasta cerrarlo a la fuerza. Probablemente solo funciona desde la barra «Grading Creation Tools». Descartado como vía automatizable.
   **`criteria_list` arreglado:** buscaba `civilDoc.GradingCriteriaSets` (no existe). Los criterios están en `civilDoc.Styles.GradingCriteriaSets` (`StylesRoot`), y cada `GradingCriteriaSet` los lista con `GradingCriteriaIds()` (nuevo helper `EnumerateGradingCriteria`; también lo usa `FindGradingCriteriaId`). La plantilla métrica trae un set «Basic Set» con 4 criterios: Grade to Distance / Elevation / Relative Elevation / Surface. Crear sets/criterios es viable por .NET (`GradingCriteriaSetCollection.Add`, `GradingCriteriaSet.AddCriteria`), no implementado. Verificado en 2026 y 2027 (`criteria_list` 4 criterios; `group_create` error nuevo solo probado en 2026, en 2027 es el mismo código). Kit reconstruido el 11-20 con estas DLL (`dist\kit\civil3D-mcp-itza-kit-1.2.1.zip`).
@@ -886,77 +1172,23 @@ exterior), idéntica a HMK. En el camino aparecieron:
 
 ## Pendientes
 
-- **Superficies (11-16):** tanda de arreglos hecha y probada. Queda: `create_from_dem` sin probar
-  (falta un DEM); job `surface_las_import` sin probar; `drawing save` de un dibujo nuevo sin
-  `saveAs` (¿sobrescribe la plantilla `.dwt`?); `-Cerrar` con el dibujo guardado no cerró por las
-  buenas en 45 s y el forzado tardó >10 min (el 11-16, tras la prueba de superficies);
-  `extract_contours` escribe sin aprobación y la huella del dibujo ignora entidades AutoCAD y
-  etiquetas (el token sigue válido tras crearlas); vitest roto (ver 11-16).
+Revisada y limpiada el 11-26: todo lo que figuraba acá está hecho y probado en vivo (entradas 10-13 a 11-26) o pasó a
+**Límites conocidos**. No queda trabajo de código abierto.
 
-- **Caso inverso: terminar dibujos existentes (Fabián, reunión 10-28):** en vez de que el MCP cree el
-  dibujo de cero, darle un dibujo ya hecho por el equipo y que haga las terminaciones, sobre todo las
-  etiquetas («la forma de renegar con Civil que existe»). Quiere aplicarlo en proyectos reales en una
-  reunión a principios de la semana del 11-02 (fuente:
-  `Documents\GitHub\itza-web\docs\fuentes\reuniones\10-28\transcripcion.md`, [42:40]–[44:28]).
-  Antes de esa reunión: revisar si las tools de etiquetado de la etapa 6 funcionan sobre objetos que
-  no creó el MCP, con estilos y plantilla propios de ITZA (**sin verificar**). Los abiertos de la etapa 6
-  (mover etiqueta existente, «estado arrastrado», bandas del perfil en inglés con punto decimal) pasan a
-  ser prioritarios.
+### Límites conocidos (sin solución por el lado del fork)
 
-- **Distribución de actualizaciones (10-19):** hoy cada versión = `npm run kit` + volver a mandar el zip
-  a mano (kit 1.2.1 mandado a Joaquín el 10-19). Buscar un canal más cómodo (ideas en el punto 20 de la
-  sección 7 de `proyecto/investigacion.md`). Al publicar una
-  versión nueva: subir `version` en `package.json` (el bundle y el `.mcpb` la toman de ahí).
-
-- Prueba del loteo: **etapas 1–6 hechas** (10-13; dibujos en
-  `proyecto/pruebas/loteo/mcpitza-loteo/`). Abiertos de la etapa 6: bandas
-  de la vista de perfil con el estilo de la plantilla (inglés, punto decimal); acción para mover una
-  etiqueta existente; configurar el «estado arrastrado» de las etiquetas; causa de los cierres de
-  Civil 3D con ventana a escala de anotación 1:1250 sobre la vista de perfil.
-- Faltantes detectados vs. HMK: ejecutor de C# en caliente (Roslyn). (Insertar bloques: agregado y
-  probado en vivo 10-13.)
-- **Huella del dibujo no ve entidades AutoCAD (10-13):** insertar 148 bloques y definir 2 no cambió
-  `drawingFingerprint` (parece contar solo objetos Civil 3D). Revisar qué entra en la huella; sin
-  verificar en el código.
-- Revisar si `civil3d_surface compute_volume` / `civil3d_quantity_takeoff earthwork_summary` respetan
-  la convención base = terreno existente, comparación = diseño (`corridor compute_volumes` la tenía
-  invertida; arreglado 10-13).
-- **Bugs menores vistos en la etapa 3:** `assembly list` devuelve siempre `usedByCorridors: []` (usar
-  `GetCorridorsUsingAssembly`); `assembly get` devuelve en `parameters` todas las propiedades .NET
-  (ruido) en vez de los `Params*` reales; `alignment create` deja el eje en capa 0; `profile list`
-  informa como `layout` el perfil creado desde superficie.
-- **`drawing save` deja `unsavedChanges: true` (10-13):** el archivo se guarda bien (verificado por la
-  fecha en disco), pero el `drawing info` siguiente sigue informando cambios sin guardar. Puede ser que
-  el save no limpie `DBMOD` o que una lectura posterior lo vuelva a encender; no está verificado.
-- Log `[ProfileView]` de `view_move`/`view_create` (10-13): dejarlo o bajarlo a solo los límites
-  descartados una vez que se use en otros dibujos.
-- `civil3d_drawing selected_objects_info` con `name`/`description` nullable: compilado, sin probar en
-  vivo.
-- `DataShortcutCommands`/`StmCommands` siguen usando `SendStringToExecute` sin esperar el fin del
-  comando (el mismo bug que tenía undo/redo) → pasar a `CivilExecution.RunCommandAsync`.
-- **`undo`/`redo` no deshacen operaciones del plugin:** las escrituras (por `Application.Idle`) no
-  quedan como un paso propio en el undo de AutoCAD; `UNDO 1` deshace otra cosa o nada. Idea: que cada
-  escritura corra dentro de un comando registrado del plugin (encolado con `SendStringToExecute` y
-  esperado con `RunCommandAsync`) → un grupo de undo por operación. Cuidado: no volver a depender
-  del contexto de comando para los armados diferidos (ver 10-13).
-- **`civil3d_pipe get` falla en redes sin estilo (10-13):** `ToPipeNetworkDetail` lee
-  `Entity.StyleName` y Civil 3D tira `CivilException: Retrieve attribute failed` (visto en la red de HMK
-  "Pluvial Loteo"). Envolver la lectura del estilo y devolver `null`.
-- **Detalles menores de `civil3d_pipe` (10-13):** `hydraulic_analysis` compara tapada/pendiente sin
-  tolerancia (0,5999 < 0,6 → FAIL); los cabezales informan `sumpElevation`/`rimElevation` sin sentido
-  (debería ir `null`); `add_many` devuelve las estructuras con `connectedPipes: []`.
-- **Altas/bajas pendientes (opción B, 10-13):** `civil3d_parcel delete` y `delete_site`;
-  `civil3d_section
-  sample_line_group_delete`. Verificar cada método en la metadata antes de programar.
-- Bug abierto: `civil3d_standards` devuelve `name: null` en estilos.
-- `civil3d_parcel lot_line_adjust`: implementar el ajuste real (hoy devuelve `NOT_SUPPORTED` porque la
-  API de Civil 3D no trae el método; ver 10-08).
-- **Para analizar después — lote genérico:** una tool `civil3d_batch` que ejecute una lista de
-  acciones de cualquier dominio (polilíneas, puntos, parcelas, estructuras…) con una sola aprobación.
-  Ventaja: sirve para todas las etapas (ej. etapa 5: 23 columnas + 140 árboles) sin programar un
-  `create_many` por dominio. A resolver: (1) la política de aprobación hoy firma `toolName + action +
-  parámetros + fingerprint` → habría que aprobar el lote entero (hash de todas las acciones) y que las
-  acciones internas no pidan token propio; (2) atomicidad entre dominios distintos (¿una transacción
-  para todo o rollback por acción?); (3) límite de tamaño y timeout (`CIVIL3D_COMMAND_TIMEOUT`, 120 s
-  por defecto); (4) reporte de resultados por ítem. HMK lo resuelve con `execute_civil_code` (C#
-  arbitrario), que es más flexible pero más riesgoso.
+- **Sin API en Civil 3D:** deshacer operaciones del plugin (`drawing undo`; hay un modo experimental
+  `CIVIL3D_MCP_UNDO_GROUPS=true`), crear intersecciones, ajustar un lote a un área (`lot_line_adjust`), grupos de
+  explanación (`grading group_create`), marcos de vista y sheet sets, girar etiquetas cuyo estilo fija la orientación
+  (p. ej. etiquetas de estructuras: `label_move` lo informa).
+- **DEM:** Civil 3D rechaza grillas ESRI ASCII muy chicas (11×11: «The DEM file is invalid»); 50×50 y GeoTIFF importan.
+  Cada valor queda en la esquina de su celda (medio pixel corrido).
+- **Borrar una parcela** borra sus lados exclusivos; si todos los lados son compartidos (lote interior) se rechaza,
+  porque cambiaría a los vecinos.
+- **Comandos con diálogo** (`export_stm`, `import_stm`, `open_storm_sanitary_analysis`): abren el diálogo y devuelven
+  `initiated`; esperarlos bloquearía el plugin hasta que el usuario lo cierre.
+- **Cierres de Civil 3D con ventana a escala 1:1250 sobre la vista de perfil (10-13):** no se volvió a ver; si
+  reaparece, guardar antes de publicar (`drawing save`).
+- **Ejecutor de C# en caliente (como `execute_civil_code` de HMK):** descartado a propósito (riesgo).
+- **Distribución:** cada versión sale como kit (`scripts\build-kit.ps1`) y se manda a mano; registro en
+  `proyecto/kit/VERSIONES.md`.

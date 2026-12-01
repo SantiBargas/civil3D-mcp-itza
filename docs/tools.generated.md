@@ -1,21 +1,18 @@
 # Generated Civil 3D tool reference
 
-Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
+Generated from the runtime manifest for civil3d-mcp 1.2.8. Do not edit by hand.
 
-- Catalog entries: 206
+- Catalog entries: 202
 - Domains: 29
 
 | Tool | Domain | Operations | Plugin methods | Safe retry |
 |---|---|---|---|---|
-| `civil3d_alignment` | alignment | list, get, station_to_point, point_to_station, create, delete, report, add_tangent, add_spiral, delete_entity, set_station_equation, get_station_offset, offset_create, widen_transition | listAlignments, getAlignment, alignmentStationToPoint, alignmentPointToStation, createAlignment, deleteAlignment, alignmentSampleStations, alignmentAddTangent, alignmentAddSpiral, alignmentDeleteEntity, alignmentSetStationEquation, alignmentGetStationOffset, alignmentOffsetCreate, alignmentWidenTransition | no |
-| `civil3d_alignment_add_spiral` | alignment | — | alignmentAddSpiral | no |
+| `civil3d_alignment` | alignment | list, get, station_to_point, point_to_station, create, delete, report, add_tangent, delete_entity, set_station_equation, delete_station_equation, offset_create, edit, set_design_speed | listAlignments, getAlignment, alignmentStationToPoint, alignmentPointToStation, createAlignment, deleteAlignment, alignmentSampleStations, alignmentAddTangent, alignmentDeleteEntity, alignmentSetStationEquation, alignmentDeleteStationEquation, alignmentOffsetCreate, alignmentEdit, alignmentSetDesignSpeed | no |
 | `civil3d_alignment_add_tangent` | alignment | — | alignmentAddTangent | no |
 | `civil3d_alignment_delete_entity` | alignment | — | alignmentDeleteEntity | no |
-| `civil3d_alignment_get_station_offset` | alignment | — | alignmentGetStationOffset | yes |
 | `civil3d_alignment_offset_create` | alignment | — | alignmentOffsetCreate | no |
 | `civil3d_alignment_report` | alignment | — | getAlignment, alignmentSampleStations | yes |
 | `civil3d_alignment_set_station_equation` | alignment | — | alignmentSetStationEquation | no |
-| `civil3d_alignment_widen_transition` | alignment | — | alignmentWidenTransition | no |
 | `civil3d_intersection` | alignment | list, get | listIntersections, getIntersection | yes |
 | `civil3d_intersection_get` | alignment | — | getIntersection | yes |
 | `civil3d_intersection_list` | alignment | — | listIntersections | yes |
@@ -24,12 +21,12 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_superelevation_get` | alignment | — | getSuperelevation | yes |
 | `civil3d_superelevation_report` | alignment | — | generateSuperelevationReport | no |
 | `civil3d_superelevation_set` | alignment | — | setSuperelevation | no |
-| `civil3d_assembly` | assembly | list, get, create, create_subassembly, edit | listAssemblies, getAssembly, createAssembly, createSubassembly, editAssembly | no |
+| `civil3d_assembly` | assembly | list, get, create, create_subassembly, edit, delete, catalog_list, catalog_get | listAssemblies, getAssembly, createAssembly, createSubassembly, editAssembly, deleteAssembly | no |
 | `civil3d_assembly_create` | assembly | — | createAssembly | no |
 | `civil3d_assembly_edit` | assembly | — | editAssembly | no |
 | `civil3d_subassembly_create` | assembly | — | createSubassembly | no |
 | `civil3d_coordinate_system` | coordinate_system | info, transform | getCoordinateSystemInfo, transformCoordinates | yes |
-| `civil3d_corridor` | corridor | list, get, rebuild, get_surfaces, get_feature_lines, compute_volumes, summary, target_mapping_get, target_mapping_set, region_add, region_delete | listCorridors, getCorridor, rebuildCorridor, getCorridorSurfaces, getCorridorFeatureLines, computeCorridorVolumes, getCorridorTargetMappings, setCorridorTargetMappings, addCorridorRegion, deleteCorridorRegion | no |
+| `civil3d_corridor` | corridor | surface_edit, style_set, baseline_add, baseline_delete, feature_lines_export, list, get, rebuild, get_surfaces, get_feature_lines, compute_volumes, summary, target_mapping_get, target_mapping_set, create, delete, surface_add, surface_delete, region_add, region_edit, region_delete | editCorridorSurface, setCorridorStyle, addCorridorBaseline, deleteCorridorBaseline, exportCorridorFeatureLines, listCorridors, getCorridor, rebuildCorridor, getCorridorSurfaces, getCorridorFeatureLines, computeCorridorVolumes, getCorridorTargetMappings, setCorridorTargetMappings, createCorridor, deleteCorridor, addCorridorSurfaces, deleteCorridorSurface, addCorridorRegion, editCorridorRegion, deleteCorridorRegion | no |
 | `civil3d_corridor_region_add` | corridor | — | addCorridorRegion | no |
 | `civil3d_corridor_region_delete` | corridor | — | deleteCorridorRegion | no |
 | `civil3d_corridor_summary` | corridor | — | getCorridor, getCorridorSurfaces, computeCorridorVolumes | yes |
@@ -44,7 +41,7 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_docs` | docs | list_tool_capabilities, orchestrate | — | yes |
 | `civil3d_orchestrate` | docs | — | — | yes |
 | `list_tool_capabilities` | docs | — | — | yes |
-| `civil3d_drawing` | drawing | info, new, save, undo, redo, settings, selected_objects_info, list_object_types | getDrawingInfo, newDrawing, saveDrawing, undoDrawing, redoDrawing, getDrawingSettings, getSelectedCivilObjectsInfo, listCivilObjectTypes | no |
+| `civil3d_drawing` | drawing | info, new, open, save, undo, redo, settings, selected_objects_info, list_object_types | getDrawingInfo, newDrawing, openDrawing, saveDrawing, undoDrawing, redoDrawing, getDrawingSettings, getSelectedCivilObjectsInfo, listCivilObjectTypes | no |
 | `get_drawing_info` | drawing | — | getDrawingInfo | yes |
 | `get_selected_civil_objects_info` | drawing | — | getSelectedCivilObjectsInfo | yes |
 | `list_civil_object_types` | drawing | — | listCivilObjectTypes | yes |
@@ -56,11 +53,11 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_cogo_direction_distance` | geometry | — | cogoDirectionDistance | yes |
 | `civil3d_cogo_inverse` | geometry | — | cogoInverse | yes |
 | `civil3d_cogo_traverse` | geometry | — | cogoTraverse | yes |
-| `civil3d_geometry` | geometry | cogo_inverse, cogo_direction_distance, cogo_traverse, cogo_curve_solve, create_line_segment, create_polyline, create_3dpolyline, create_text, create_mtext | cogoInverse, cogoDirectionDistance, cogoTraverse, cogoCurveSolve, createLineSegment, createPolyline, create3dPolyline, createText, createMText | no |
+| `civil3d_geometry` | geometry | cogo_inverse, cogo_direction_distance, cogo_traverse, cogo_curve_solve, create_line_segment, create_polyline, create_3dpolyline, create_text, create_mtext, block_define, block_insert_many, block_list | cogoInverse, cogoDirectionDistance, cogoTraverse, cogoCurveSolve, createLineSegment, createPolyline, create3dPolyline, createText, createMText, defineBlock, insertBlocks, listBlocks | no |
 | `create_line_segment` | geometry | — | createLineSegment | no |
 | `civil3d_feature_line` | grading | list, get, export_as_polyline | listFeatureLines, getFeatureLine, exportFeatureLineAsPolyline | no |
 | `civil3d_feature_line_create` | grading | — | createFeatureLine | no |
-| `civil3d_grading` | grading | group_list, group_get, group_create, group_delete, group_volume, group_surface_create, list, get, create, delete, criteria_list, feature_line_list, feature_line_get, feature_line_export_as_polyline, feature_line_create | listGradingGroups, getGradingGroup, createGradingGroup, deleteGradingGroup, getGradingGroupVolume, createSurfaceFromGradingGroup, listGradings, getGrading, createGrading, deleteGrading, listGradingCriteria, listFeatureLines, getFeatureLine, exportFeatureLineAsPolyline, createFeatureLine | no |
+| `civil3d_grading` | grading | group_list, group_get, group_create, group_delete, group_volume, group_surface_create, list, get, create, delete, criteria_list, criteria_set_create, criteria_create, feature_line_list, feature_line_get, feature_line_export_as_polyline, feature_line_create | listGradingGroups, getGradingGroup, createGradingGroup, deleteGradingGroup, getGradingGroupVolume, createSurfaceFromGradingGroup, listGradings, getGrading, createGrading, deleteGrading, listGradingCriteria, createGradingCriteriaSet, createGradingCriteria, listFeatureLines, getFeatureLine, exportFeatureLineAsPolyline, createFeatureLine | no |
 | `civil3d_grading_create` | grading | — | createGrading | no |
 | `civil3d_grading_criteria_list` | grading | — | listGradingCriteria | yes |
 | `civil3d_grading_delete` | grading | — | deleteGrading | no |
@@ -74,26 +71,26 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_grading_list` | grading | — | listGradings | yes |
 | `civil3d_help` | help | search, search_videos, get_topic, status, reindex | — | yes |
 | `civil3d_catchment` | hydrology | list_catchment_groups, get_catchment_group, list_catchments, get_catchment_properties, set_catchment_properties, copy_catchment_to_group, get_catchment_flow_path, get_catchment_boundary | listCatchmentGroups, getCatchmentGroup, listCatchments, getCatchmentProperties, setCatchmentProperties, copyCatchmentToGroup, getCatchmentFlowPath, getCatchmentBoundary | no |
-| `civil3d_hydrology` | hydrology | list_capabilities, trace_flow_path, find_low_point, estimate_runoff, delineate_watershed, calculate_catchment_area, list_catchment_groups, get_catchment_group, list_catchments, get_catchment_properties, set_catchment_properties, copy_catchment_to_group, get_catchment_flow_path, get_catchment_boundary, list_tc_methods, calculate_tc, generate_hydrograph, list_ssa_capabilities, export_stm, import_stm, open_storm_sanitary_analysis, watershed_runoff_workflow, runoff_detention_workflow, runoff_pipe_workflow | listHydrologyCapabilities, traceHydrologyFlowPath, findHydrologyLowPoint, estimateHydrologyRunoff, delineateWatershed, calculateCatchmentArea, listCatchmentGroups, getCatchmentGroup, listCatchments, getCatchmentProperties, setCatchmentProperties, copyCatchmentToGroup, getCatchmentFlowPath, getCatchmentBoundary, listTcMethods, calculateTimeOfConcentration, generateHydrograph, listSsaCapabilities, exportStm, importStm, openStormSanitaryAnalysis, watershedRunoffWorkflow, runoffDetentionWorkflow, runoffPipeWorkflow | no |
+| `civil3d_hydrology` | hydrology | list_capabilities, trace_flow_path, find_low_point, estimate_runoff, delineate_watershed, calculate_catchment_area, list_catchment_groups, get_catchment_group, list_catchments, get_catchment_properties, set_catchment_properties, copy_catchment_to_group, get_catchment_flow_path, get_catchment_boundary, create_catchment, accumulate_flows, list_tc_methods, calculate_tc, generate_hydrograph, list_ssa_capabilities, export_stm, import_stm, open_storm_sanitary_analysis, watershed_runoff_workflow, runoff_detention_workflow, runoff_pipe_workflow | listHydrologyCapabilities, traceHydrologyFlowPath, findHydrologyLowPoint, estimateHydrologyRunoff, delineateWatershed, calculateCatchmentArea, listCatchmentGroups, getCatchmentGroup, listCatchments, getCatchmentProperties, setCatchmentProperties, copyCatchmentToGroup, getCatchmentFlowPath, getCatchmentBoundary, createCatchment, accumulateFlows, listTcMethods, calculateTimeOfConcentration, generateHydrograph, listSsaCapabilities, exportStm, importStm, openStormSanitaryAnalysis, watershedRunoffWorkflow, runoffDetentionWorkflow, runoffPipeWorkflow | no |
 | `civil3d_hydrology_runoff_detention_workflow` | hydrology | — | runoffDetentionWorkflow | yes |
 | `civil3d_hydrology_runoff_pipe_workflow` | hydrology | — | runoffPipeWorkflow | yes |
 | `civil3d_hydrology_watershed_runoff_workflow` | hydrology | — | watershedRunoffWorkflow | yes |
 | `civil3d_stm` | hydrology | list_ssa_capabilities, export_stm, import_stm, open_storm_sanitary_analysis | listSsaCapabilities, exportStm, importStm, openStormSanitaryAnalysis | no |
 | `civil3d_time_of_concentration` | hydrology | list_tc_methods, calculate_tc, generate_hydrograph | listTcMethods, calculateTimeOfConcentration, generateHydrograph | yes |
 | `civil3d_job` | job | start, status, cancel | startJob, getJobStatus, cancelJob | no |
-| `civil3d_parcel` | parcel | list_sites, list, get, create, edit, lot_line_adjust, report | listParcelSites, listParcels, getParcel, createParcel, editParcel, adjustParcelLotLine, reportParcels | no |
+| `civil3d_parcel` | parcel | list_sites, create_site, list, get, create, create_many, edit, lot_line_adjust, report, delete, delete_site | listParcelSites, createSite, listParcels, getParcel, createParcel, createParcels, editParcel, adjustParcelLotLine, reportParcels, deleteParcel, deleteSite | no |
 | `civil3d_parcel_create` | parcel | — | createParcel | no |
 | `civil3d_parcel_edit` | parcel | — | editParcel | no |
 | `civil3d_parcel_lot_line_adjust` | parcel | — | adjustParcelLotLine | no |
 | `civil3d_parcel_report` | parcel | — | reportParcels | yes |
-| `civil3d_pipe` | pipe | list, get, get_pipe, get_structure, check_interference, create, add_pipe, add_structure, catalog_list, calculate_hgl, hydraulic_analysis, get_structure_properties, size_network, automate_profile_view, list_pressure_networks, get_pressure_network, create_pressure_network, delete_pressure_network, assign_pressure_parts_list, set_pressure_cover, validate_pressure_network, export_pressure_network, connect_pressure_networks, add_pressure_pipe, get_pressure_pipe_properties, resize_pressure_pipe, add_pressure_fitting, get_pressure_fitting_properties, add_pressure_appurtenance | listPipeNetworks, getPipeNetwork, getPipe, getStructure, checkPipeNetworkInterference, createPipeNetwork, addPipeToNetwork, addStructureToNetwork, listPipePartsCatalog, calculatePipeNetworkHgl, analyzePipeNetworkHydraulics, getPipeStructureProperties, resizePipeInNetwork, listProfiles, createProfileFromSurface, profileViewCreate, listPressureNetworks, getPressureNetworkInfo, createPressureNetwork, deletePressureNetwork, assignPressurePartsList, setPressureNetworkCover, validatePressureNetwork, exportPressureNetwork, connectPressureNetworks, addPressurePipe, getPressurePipeProperties, resizePressurePipe, addPressureFitting, getPressureFittingProperties, addPressureAppurtenance | no |
+| `civil3d_pipe` | pipe | list, get, get_pipe, get_structure, check_interference, create, add_pipe, add_structure, add_many, delete, delete_pipe, delete_structure, catalog_list, calculate_hgl, hydraulic_analysis, get_structure_properties, size_network, automate_profile_view, list_pressure_networks, get_pressure_network, create_pressure_network, delete_pressure_network, assign_pressure_parts_list, set_pressure_cover, validate_pressure_network, export_pressure_network, connect_pressure_networks, add_pressure_pipe, get_pressure_pipe_properties, resize_pressure_pipe, add_pressure_fitting, get_pressure_fitting_properties, add_pressure_appurtenance, connect_pressure_parts, disconnect_pressure_part, rename_pressure_part | listPipeNetworks, getPipeNetwork, getPipe, getStructure, checkPipeNetworkInterference, createPipeNetwork, addPipeToNetwork, addStructureToNetwork, addPartsToNetwork, deletePipeNetwork, deletePipeFromNetwork, deleteStructureFromNetwork, listPipePartsCatalog, calculatePipeNetworkHgl, analyzePipeNetworkHydraulics, getPipeStructureProperties, resizePipeInNetwork, listProfiles, createProfileFromSurface, profileViewCreate, addPipeNetworkToProfileView, listPressureNetworks, getPressureNetworkInfo, createPressureNetwork, deletePressureNetwork, assignPressurePartsList, setPressureNetworkCover, validatePressureNetwork, exportPressureNetwork, connectPressureNetworks, addPressurePipe, getPressurePipeProperties, resizePressurePipe, addPressureFitting, getPressureFittingProperties, addPressureAppurtenance, connectPressureParts, disconnectPressurePart, renamePressurePart | no |
 | `civil3d_pipe_catalog` | pipe | — | listPipePartsCatalog | yes |
 | `civil3d_pipe_hydraulic_analysis` | pipe | — | analyzePipeNetworkHydraulics | yes |
 | `civil3d_pipe_network` | pipe | list, get, get_pipe, get_structure, check_interference | listPipeNetworks, getPipeNetwork, getPipe, getStructure, checkPipeNetworkInterference | yes |
 | `civil3d_pipe_network_edit` | pipe | create, add_pipe, add_structure | createPipeNetwork, addPipeToNetwork, addStructureToNetwork | no |
 | `civil3d_pipe_network_hgl_calculate` | pipe | — | calculatePipeNetworkHgl | yes |
 | `civil3d_pipe_network_size` | pipe | — | getPipeNetwork, listPipePartsCatalog, resizePipeInNetwork | no |
-| `civil3d_pipe_profile_view_automation` | pipe | — | getPipeNetwork, listProfiles, createProfileFromSurface, profileViewCreate | no |
+| `civil3d_pipe_profile_view_automation` | pipe | — | getPipeNetwork, listProfiles, createProfileFromSurface, profileViewCreate, addPipeNetworkToProfileView | no |
 | `civil3d_pipe_structure_properties` | pipe | — | getPipeStructureProperties | yes |
 | `civil3d_pressure_appurtenance_add` | pipe | — | addPressureAppurtenance | no |
 | `civil3d_pressure_fitting_add` | pipe | — | addPressureFitting | no |
@@ -110,7 +107,7 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_pressure_pipe_add` | pipe | — | addPressurePipe | no |
 | `civil3d_pressure_pipe_get_properties` | pipe | — | getPressurePipeProperties | yes |
 | `civil3d_pressure_pipe_resize` | pipe | — | resizePressurePipe | no |
-| `civil3d_plan_production` | plan_production | sheet_set_list, sheet_set_get_info, sheet_set_create, sheet_add, sheet_get_properties, sheet_set_title_block, plan_profile_sheet_update_alignment, sheet_view_create, sheet_view_set_scale, sheet_publish_pdf, sheet_set_export | listSheetSets, getSheetSetInfo, createSheetSet, addSheet, getSheetProperties, setSheetTitleBlock, updatePlanProfileSheetAlignment, createSheetView, setSheetViewScale, publishSheetPdf, exportSheetSet | no |
+| `civil3d_plan_production` | plan_production | sheet_set_list, sheet_set_get_info, sheet_set_create, sheet_add, sheet_get_properties, sheet_set_title_block, plan_profile_sheet_update_alignment, sheet_view_create, sheet_view_set_scale, sheet_publish_pdf, sheet_set_export, layout_create, layout_add_entities, layout_viewport_scale, layout_delete, layout_viewport_freeze, layer_list, layout_list, layout_get, layout_title_block, layout_viewport_add, plan_profile_sheets_create | listSheetSets, getSheetSetInfo, createSheetSet, addSheet, getSheetProperties, setSheetTitleBlock, updatePlanProfileSheetAlignment, createSheetView, setSheetViewScale, publishSheetPdf, exportSheetSet, createLayout, addLayoutEntities, setViewportScale, deleteLayout, freezeViewportLayers, listLayers, listLayouts, getLayout, setLayoutTitleBlock, addLayoutViewport, createPlanProfileSheets | no |
 | `civil3d_plan_profile_sheet_update_alignment` | plan_production | — | updatePlanProfileSheetAlignment | no |
 | `civil3d_sheet_add` | plan_production | — | addSheet | no |
 | `civil3d_sheet_get_properties` | plan_production | — | getSheetProperties | yes |
@@ -130,14 +127,13 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_point_group_update` | point | — | updatePointGroup | no |
 | `civil3d_point_transform` | point | — | transformCogoPoints | no |
 | `create_cogo_point` | point | — | createCogoPoints | no |
-| `civil3d_profile` | profile | list, get, get_elevation, sample_elevations, create_from_surface, create_layout, delete, report, add_pvi, delete_pvi, add_curve, set_grade, check_k_values, view_create, view_band_set | listProfiles, getProfile, getProfileElevation, sampleProfileElevations, createProfileFromSurface, createLayoutProfile, deleteProfile, profileAddPvi, profileDeletePvi, profileAddCurve, profileSetGrade, profileCheckKValues, profileViewCreate, profileViewBandSet | no |
+| `civil3d_profile` | profile | list, get, get_elevation, sample_elevations, create_from_surface, create_layout, delete, report, add_pvi, delete_pvi, add_curve, edit_pvi, check_k_values, view_create, view_move, view_band_set, view_list, view_delete | listProfiles, getProfile, getProfileElevation, sampleProfileElevations, createProfileFromSurface, createLayoutProfile, deleteProfile, profileAddPvi, profileDeletePvi, profileAddCurve, profileEditPvi, profileCheckKValues, profileViewCreate, profileViewMove, profileViewBandSet, profileViewList, profileViewDelete | no |
 | `civil3d_profile_add_curve` | profile | — | profileAddCurve | no |
 | `civil3d_profile_add_pvi` | profile | — | profileAddPvi | no |
 | `civil3d_profile_check_k_values` | profile | — | profileCheckKValues | yes |
 | `civil3d_profile_delete_pvi` | profile | — | profileDeletePvi | no |
 | `civil3d_profile_get_elevation` | profile | — | getProfileElevation | yes |
 | `civil3d_profile_report` | profile | — | getProfile, sampleProfileElevations | yes |
-| `civil3d_profile_set_grade` | profile | — | profileSetGrade | no |
 | `civil3d_profile_view_band_set` | profile | — | profileViewBandSet | no |
 | `civil3d_profile_view_create` | profile | — | profileViewCreate | no |
 | `civil3d_data_shortcut` | project | list, sync, create_reference | listDataShortcuts, syncDataShortcuts, createDataShortcutReference | no |
@@ -162,7 +158,7 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_qty_pressure_network_lengths` | quantity_takeoff | — | qtyPressureNetworkLengths | yes |
 | `civil3d_qty_surface_volume` | quantity_takeoff | — | qtySurfaceVolume | yes |
 | `civil3d_quantity_takeoff` | quantity_takeoff | surface_volume, pipe_network_lengths, pressure_network_lengths, parcel_areas, alignment_lengths, point_count_by_group, export_to_csv, earthwork_summary | qtySurfaceVolume, qtyPipeNetworkLengths, qtyPressureNetworkLengths, qtyParcelAreas, qtyAlignmentLengths, qtyPointCountByGroup, qtyExportToCsv, qtyEarthworkSummary | no |
-| `civil3d_section` | section | list_sample_lines, get_section_data, create_sample_lines, view_create, view_list, view_update_style, view_group_create, view_export | listSampleLineGroups, getSectionData, createSampleLines, createSectionViews, listSectionViews, updateSectionViewStyles, createSectionViewGroup, exportSectionData | no |
+| `civil3d_section` | section | list_sample_lines, get_section_data, create_sample_lines, view_create, view_list, view_update_style, view_group_create, view_export, sample_line_group_delete, material_list_create, material_volumes | listSampleLineGroups, getSectionData, createSampleLines, createSectionViews, listSectionViews, updateSectionViewStyles, createSectionViewGroup, exportSectionData, deleteSampleLineGroup, createSectionMaterialList, getSectionMaterialVolumes | no |
 | `civil3d_section_view_create` | section | — | createSectionViews | no |
 | `civil3d_section_view_export` | section | — | exportSectionData | no |
 | `civil3d_section_view_group_create` | section | — | createSectionViewGroup | no |
@@ -171,30 +167,30 @@ Generated from the runtime manifest for civil3d-mcp 1.2.1. Do not edit by hand.
 | `civil3d_sight_distance` | sight_distance | calculate, stopping_distance_check | calculateSightDistance, checkStoppingDistance | yes |
 | `civil3d_sight_distance_calculate` | sight_distance | — | calculateSightDistance | yes |
 | `civil3d_stopping_distance_check` | sight_distance | — | checkStoppingDistance | yes |
-| `civil3d_slope_analysis` | slope_analysis | — | calculateSlopeGeometry | yes |
+| `civil3d_slope_analysis` | slope_analysis | geometry_calculate | calculateSlopeGeometry | yes |
 | `civil3d_slope_geometry_calculate` | slope_analysis | — | calculateSlopeGeometry | yes |
 | `civil3d_label` | standards | list, add, list_styles | listLabels, addLabel, listLabelStyles | no |
 | `civil3d_qc_check_drawing_standards` | standards | — | qcCheckDrawingStandards | yes |
 | `civil3d_qc_check_labels` | standards | — | qcCheckLabels | yes |
 | `civil3d_qc_fix_drawing_standards` | standards | — | qcFixDrawingStandards | no |
-| `civil3d_standards` | standards | label_list, label_add, label_list_styles, style_list, style_get, lookup, check_labels, check_drawing_standards, fix_drawing_standards | listLabels, addLabel, listLabelStyles, listStyles, getStyle, qcCheckLabels, qcCheckDrawingStandards, qcFixDrawingStandards | no |
+| `civil3d_standards` | standards | label_list, label_add, label_add_many, label_delete_many, label_move, label_style_get, label_style_create, label_style_edit, label_list_styles, style_list, style_get, style_create, style_edit, style_import, band_style_get, band_style_create, band_style_edit, band_set_get, band_set_create, band_set_edit, label_set_get, label_set_create, label_set_edit, label_set_apply, profile_label_add, lookup, check_labels, check_drawing_standards, fix_drawing_standards | listLabels, addLabel, addLabels, deleteLabels, moveLabels, getLabelStyle, createLabelStyle, editLabelStyle, listLabelStyles, listStyles, getStyle, createStyle, editStyle, importStyles, getBandStyle, createBandStyle, editBandStyle, getBandSet, createBandSet, editBandSet, getLabelSet, createLabelSet, editLabelSet, applyLabelSet, addProfileLabel, qcCheckLabels, qcCheckDrawingStandards, qcFixDrawingStandards | no |
 | `civil3d_standards_lookup` | standards | — | — | yes |
 | `civil3d_style` | standards | list, get | listStyles, getStyle | yes |
-| `civil3d_surface` | surface | list, get, get_elevation, get_elevation_along, get_statistics, create, delete, add_points, add_breakline, add_boundary, extract_contours, compute_volume, volume_calculate, volume_report, volume_by_region, analyze_slope, analyze_elevation, analyze_directions, watershed_add, contour_interval_set, statistics_get, sample_elevations, create_from_dem, comparison_workflow, drainage_workflow | listSurfaces, getSurface, getSurfaceElevation, getSurfaceElevationsAlong, getSurfaceStatistics, createSurface, deleteSurface, addSurfacePoints, addSurfaceBreakline, addSurfaceBoundary, extractSurfaceContours, computeSurfaceVolume, calculateSurfaceVolume, getSurfaceVolumeReport, calculateSurfaceVolumeByRegion, analyzeSurfaceSlope, analyzeSurfaceElevation, analyzeSurfaceDirections, addSurfaceWatershed, setSurfaceContourInterval, getSurfaceStatisticsDetailed, sampleSurfaceElevations, createSurfaceFromDem, traceHydrologyFlowPath, estimateHydrologyRunoff | no |
+| `civil3d_surface` | surface | list, get, get_elevation, get_elevation_along, get_statistics, create, delete, add_points, add_breakline, add_boundary, extract_contours, compute_volume, volume_calculate, volume_report, volume_by_region, analyze_slope, analyze_elevation, analyze_directions, contour_interval_set, statistics_get, sample_elevations, create_from_dem, comparison_workflow, drainage_workflow, add_point_group, style_set, analysis_generate, label_add, create_from_las, add_contours, build_options_set, boundary_list, boundary_remove, volume_surface_create, paste_surface, raise_lower, rename | listSurfaces, getSurface, getSurfaceElevation, getSurfaceElevationsAlong, getSurfaceStatistics, createSurface, deleteSurface, addSurfacePoints, addSurfaceBreakline, addSurfaceBoundary, extractSurfaceContours, computeSurfaceVolume, calculateSurfaceVolume, getSurfaceVolumeReport, calculateSurfaceVolumeByRegion, analyzeSurfaceSlope, analyzeSurfaceElevation, analyzeSurfaceDirections, setSurfaceContourInterval, getSurfaceStatisticsDetailed, sampleSurfaceElevations, createSurfaceFromDem, traceHydrologyFlowPath, estimateHydrologyRunoff, addSurfacePointGroup, setSurfaceStyle, generateSurfaceAnalysis, addSurfaceLabels, createSurfaceFromLas, addSurfaceContours, setSurfaceBuildOptions, listSurfaceBoundaries, removeSurfaceBoundary, createVolumeSurface, pasteSurface, raiseSurface, renameSurface | no |
 | `civil3d_surface_analyze_directions` | surface | — | analyzeSurfaceDirections | yes |
 | `civil3d_surface_analyze_elevation` | surface | — | analyzeSurfaceElevation | yes |
 | `civil3d_surface_analyze_slope` | surface | — | analyzeSurfaceSlope | yes |
 | `civil3d_surface_comparison_workflow` | surface | — | getSurface, computeSurfaceVolume | yes |
 | `civil3d_surface_contour_interval_set` | surface | — | setSurfaceContourInterval | no |
 | `civil3d_surface_create_from_dem` | surface | — | createSurfaceFromDem | no |
-| `civil3d_surface_drainage_workflow` | surface | — | getSurface, traceHydrologyFlowPath, getSurfaceElevationsAlong, estimateHydrologyRunoff | yes |
+| `civil3d_surface_drainage_workflow` | surface | — | getSurface, traceHydrologyFlowPath, estimateHydrologyRunoff | yes |
 | `civil3d_surface_edit` | surface | add_points, add_breakline, add_boundary, extract_contours, compute_volume | addSurfacePoints, addSurfaceBreakline, addSurfaceBoundary, extractSurfaceContours, computeSurfaceVolume | no |
 | `civil3d_surface_sample_elevations` | surface | — | sampleSurfaceElevations | yes |
 | `civil3d_surface_statistics_get` | surface | — | getSurfaceStatisticsDetailed | yes |
 | `civil3d_surface_volume_by_region` | surface | — | calculateSurfaceVolumeByRegion | yes |
 | `civil3d_surface_volume_calculate` | surface | — | calculateSurfaceVolume | yes |
 | `civil3d_surface_volume_report` | surface | — | getSurfaceVolumeReport | yes |
-| `civil3d_surface_watershed_add` | surface | — | addSurfaceWatershed | no |
+| `civil3d_surface_watershed_add` | surface | — | addSurfaceWatershed | yes |
 | `civil3d_survey` | survey | database_list, figure_list, figure_get, observation_list | listSurveyDatabases, listSurveyFigures, getSurveyFigure, listSurveyObservations | yes |
 | `civil3d_survey_database_list` | survey | — | listSurveyDatabases | yes |
 | `civil3d_survey_figure_get` | survey | — | getSurveyFigure | yes |

@@ -2,6 +2,7 @@ using System.Collections;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.Civil.ApplicationServices;
 using Autodesk.Civil.DatabaseServices;
+using Autodesk.Civil.DatabaseServices.Styles;
 using AcDbObject = Autodesk.AutoCAD.DatabaseServices.DBObject;
 using CivilSurface = Autodesk.Civil.DatabaseServices.Surface;
 
@@ -9,6 +10,13 @@ namespace Civil3DMcpPlugin;
 
 public static class CivilObjectUtils
 {
+  // CopyAsSibling keeps the base style's author ("Autodesk, Inc."). Only StyleBase.CreateBy has a
+  // setter; ModifiedBy and both dates are read-only in the API (checked in AeccDbMgd metadata).
+  public static void StampNewStyle(StyleBase style)
+  {
+    style.CreateBy = Environment.UserName;
+  }
+
   public static string GetHandle(AcDbObject dbObject)
   {
     return dbObject.Handle.ToString();

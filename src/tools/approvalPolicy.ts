@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { withApplicationConnection } from "../utils/ConnectionManager.js";
 import type { ToolCapability } from "./toolMetadata.js";
@@ -10,6 +11,14 @@ export interface ApprovalTarget {
   capabilities: ToolCapability[];
   safeForRetry: boolean;
   requiresActiveDrawing?: boolean;
+  approvalRisk?: boolean;
+}
+
+interface PreauthorizedStep {
+  toolName: string;
+  action: string;
+  parametersHash: string;
+  consumed: boolean;
 }
 
 interface ApprovalGrant {
@@ -26,9 +35,18 @@ export interface ApprovalReceipt {
   drawingFingerprint: string;
 }
 
-export class ApprovalRequiredError extends Error {}
+// Own codes: without them the runtime guessed CONFLICT (no token) or INTERNAL_ERROR (bad token) from the message.
+export class ApprovalRequiredError extends Error {
+  readonly code = "CIVIL3D.APPROVAL_REQUIRED";
+  readonly rpcCode = -32009;
+}
 
-export class ApprovalValidationError extends Error {}
+export class ApprovalValidationError extends Error {
+  readonly code = "CIVIL3D.APPROVAL_INVALID";
+  readonly rpcCode = -32009;
+}
+
+const REQUEST_NEW_APPROVAL = "Call civil3d_request_approval again with the same toolName, action and parameters (tokens are single-use, last 5 minutes and are tied to the active drawing), then retry right away with the new approvalToken.";
 
 export type DrawingFingerprintProvider = () => Promise<string>;
 
@@ -44,7 +62,7 @@ const MUTATING_CAPABILITIES = new Set<ToolCapability>([
 ]);
 const EXPLICIT_APPROVAL_ACTION = /(?:^|_)(?:delete|remove|import|export|save|new|undo|redo|overwrite|replace|publish|promote|sync|fix|remediate)(?:_|$)/i;
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => stableJson(item)).join(",")}]`;
   }
@@ -63,6 +81,7 @@ function stableJson(value: unknown): string {
 function hashParameters(parameters: JsonObject): string {
   const normalized = { ...parameters };
   delete normalized.approvalToken;
+  delete normalized.idempotencyKey;
   return createHash("sha256").update(stableJson(normalized)).digest("hex");
 }
 
@@ -75,6 +94,10 @@ export function isApprovalRequired(target: ApprovalTarget): boolean {
 }
 
 export function hasApprovalRisk(target: ApprovalTarget): boolean {
+  if (target.approvalRisk !== undefined) {
+    return target.approvalRisk;
+  }
+
   const mutatesState = target.capabilities.some((capability) => MUTATING_CAPABILITIES.has(capability));
   return (
     target.capabilities.some((capability) => ["delete", "import", "export"].includes(capability)) ||
@@ -88,7 +111,7 @@ export async function getActiveDrawingFingerprint(): Promise<string> {
   return createHash("sha256").update(stableJson(drawingInfo)).digest("hex");
 }
 
-function isNoActiveDrawingError(error: unknown): boolean {
+export function isNoActiveDrawingError(error: unknown): boolean {
   const code = error && typeof error === "object" && "code" in error
     ? String(error.code)
     : "";
@@ -99,6 +122,7 @@ function isNoActiveDrawingError(error: unknown): boolean {
 
 export class ApprovalPolicyService {
   private readonly grants = new Map<string, ApprovalGrant>();
+  private readonly preauthorizedStep = new AsyncLocalStorage<PreauthorizedStep>();
 
   public constructor(
     private readonly drawingFingerprint: DrawingFingerprintProvider = getActiveDrawingFingerprint,
@@ -145,8 +169,37 @@ export class ApprovalPolicyService {
     };
   }
 
+  // Only civil3d_batch calls this, after enforcing the batch token that covers this exact step.
+  // The step skips the drawing check: earlier steps of the same batch are expected to change it.
+  public async runPreauthorizedStep<T>(
+    target: ApprovalTarget,
+    parameters: JsonObject,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return await this.preauthorizedStep.run({
+      toolName: target.toolName,
+      action: target.action,
+      parametersHash: hashParameters(parameters),
+      consumed: false,
+    }, run);
+  }
+
   public async enforce(target: ApprovalTarget, parameters: JsonObject): Promise<void> {
     if (!isApprovalRequired(target)) {
+      return;
+    }
+
+    const step = this.preauthorizedStep.getStore();
+    if (step) {
+      if (
+        step.consumed ||
+        step.toolName !== target.toolName ||
+        step.action !== target.action ||
+        step.parametersHash !== hashParameters(parameters)
+      ) {
+        throw new ApprovalValidationError("This call does not match the approved batch step.");
+      }
+      step.consumed = true;
       return;
     }
 
@@ -160,13 +213,13 @@ export class ApprovalPolicyService {
 
     const grant = this.grants.get(approvalToken);
     if (!grant) {
-      throw new ApprovalValidationError("Approval token is missing, expired, or has already been used.");
+      throw new ApprovalValidationError(`Approval token is unknown, expired, or has already been used. ${REQUEST_NEW_APPROVAL}`);
     }
 
     this.grants.delete(approvalToken);
 
     if (grant.expiresAt <= this.now()) {
-      throw new ApprovalValidationError("Approval token has expired. Request a new approval.");
+      throw new ApprovalValidationError(`Approval token has expired. ${REQUEST_NEW_APPROVAL}`);
     }
 
     if (
@@ -174,12 +227,15 @@ export class ApprovalPolicyService {
       grant.action !== target.action ||
       grant.parametersHash !== hashParameters(parameters)
     ) {
-      throw new ApprovalValidationError("Approval token does not match this tool action and its parameters.");
+      throw new ApprovalValidationError(
+        "Approval token does not match this tool action and its parameters: the approved parameters (including action) must be identical to this call's. " +
+        REQUEST_NEW_APPROVAL,
+      );
     }
 
     const activeDrawingFingerprint = await this.fingerprintFor(target);
     if (grant.drawingFingerprint !== activeDrawingFingerprint) {
-      throw new ApprovalValidationError("The active drawing changed after approval. Request approval for the current drawing.");
+      throw new ApprovalValidationError(`The active drawing changed after approval (another action or a drawing switch ran in between). ${REQUEST_NEW_APPROVAL}`);
     }
   }
 }

@@ -309,13 +309,14 @@ public static class GradingCommands
   public static Task<object?> GetFeatureLineAsync(JsonObject? parameters)
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var maxVertices = Math.Clamp(PluginRuntime.GetOptionalInt(parameters, "maxVertices") ?? 1000, 1, 10000);
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       var featureLine = FindFeatureLineByName(civilDoc, transaction, name, database)
         ?? throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"Feature line '{name}' not found.");
 
-      return ToFeatureLineDetail(featureLine, database, transaction);
+      return ToFeatureLineDetail(featureLine, database, transaction, maxVertices);
     });
   }
 
@@ -636,7 +637,8 @@ public static class GradingCommands
   private static Dictionary<string, object?> ToFeatureLineDetail(
     DBObject featureLine,
     Database database,
-    Transaction transaction)
+    Transaction transaction,
+    int maxVertices)
   {
     var vertices = GetFeatureLineVertices(featureLine);
     var minElevation = vertices.Count > 0 ? vertices.Min(point => point.Z) : 0d;
@@ -650,7 +652,8 @@ public static class GradingCommands
       ["style"] = GetFeatureLineStyleName(featureLine, transaction) ?? string.Empty,
       ["length"] = GetFeatureLineLength(featureLine),
       ["vertexCount"] = vertices.Count,
-      ["vertices"] = vertices.Select(ToPointData).ToList(),
+      ["vertices"] = vertices.Take(maxVertices).Select(ToPointData).ToList(),
+      ["verticesTruncated"] = vertices.Count > maxVertices,
       ["minElevation"] = minElevation,
       ["maxElevation"] = maxElevation,
       ["units"] = CivilObjectUtils.LinearUnits(database),

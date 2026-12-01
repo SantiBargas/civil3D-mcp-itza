@@ -5,7 +5,7 @@ import { PIPE_DOMAIN_DEFINITION } from "./pipeDomain.js";
 import { SURFACE_DOMAIN_DEFINITION } from "./surfaceDomain.js";
 import { SURVEY_DOMAIN_DEFINITION } from "./surveyDomain.js";
 
-const SurfaceVolumeMethodSchema = z.enum(["tin_volume", "average_end_area", "prismoidal"]);
+const SurfaceVolumeMethodSchema = z.literal("tin_volume").describe("Only TIN volume is computed; average_end_area/prismoidal are not implemented.");
 const WorkflowDataShortcutObjectTypeSchema = z.enum([
   "surface",
   "alignment",
@@ -90,6 +90,8 @@ const canonicalWorkflowInputShape = {
   baseSurface: z.string().optional(),
   comparisonSurface: z.string().optional(),
   method: SurfaceVolumeMethodSchema.optional(),
+  cutFactor: z.number().positive().optional(),
+  fillFactor: z.number().positive().optional(),
   format: WorkflowVolumeReportFormatSchema.optional(),
   objectType: WorkflowDataShortcutObjectTypeSchema.optional(),
   objectName: z.string().optional(),
@@ -102,6 +104,7 @@ const canonicalWorkflowInputShape = {
   saveAs: z.string().optional(),
   limit: z.number().optional(),
   featureLineName: z.string().optional(),
+  surfaceName: z.string().optional(),
   groupName: z.string().optional(),
   groupDescription: z.string().optional(),
   createGroup: z.boolean().optional(),
@@ -168,6 +171,8 @@ const GradingSurfaceVolumeArgsSchema = z.object({
   baseSurface: z.string(),
   comparisonSurface: z.string(),
   method: SurfaceVolumeMethodSchema.optional(),
+  cutFactor: z.number().positive().optional(),
+  fillFactor: z.number().positive().optional(),
 });
 
 const SurfaceComparisonReportArgsSchema = z.object({
@@ -252,6 +257,7 @@ const PipeNetworkDesignArgsSchema = z.object({
 const PlanProductionPublishArgsSchema = z.object({
   action: z.literal("plan_production_publish"),
   outputPath: z.string(),
+  overwrite: z.boolean().optional(),
   sheetSetName: z.string().optional(),
   layoutNames: z.array(z.string()).min(1).optional(),
   plotStyleTable: z.string().optional(),
@@ -347,6 +353,8 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
           baseSurface: args.baseSurface,
           comparisonSurface: args.comparisonSurface,
           method: args.method,
+          cutFactor: args.cutFactor,
+          fillFactor: args.fillFactor,
         });
 
         return buildWorkflowResult(
@@ -576,6 +584,7 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("planProductionPublishWorkflow", {
           outputPath: args.outputPath,
+          overwrite: args.overwrite,
           sheetSetName: args.sheetSetName,
           layoutNames: args.layoutNames,
           plotStyleTable: args.plotStyleTable,
@@ -794,6 +803,8 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
         baseSurface: z.string(),
         comparisonSurface: z.string(),
         method: SurfaceVolumeMethodSchema.optional(),
+        cutFactor: z.number().positive().optional(),
+        fillFactor: z.number().positive().optional(),
       },
       supportedActions: ["grading_surface_volume"],
       resolveAction: (rawArgs) => ({
@@ -803,6 +814,8 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
           baseSurface: rawArgs.baseSurface,
           comparisonSurface: rawArgs.comparisonSurface,
           method: rawArgs.method,
+          cutFactor: rawArgs.cutFactor,
+          fillFactor: rawArgs.fillFactor,
         },
       }),
     },
@@ -1019,6 +1032,7 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
       description: "Publishes either a named sheet set or an explicit list of layouts to a PDF output.",
       inputShape: {
         outputPath: z.string(),
+        overwrite: z.boolean().optional(),
         sheetSetName: z.string().optional(),
         layoutNames: z.array(z.string()).optional(),
         plotStyleTable: z.string().optional(),
@@ -1030,6 +1044,7 @@ export const WORKFLOW_DOMAIN_DEFINITION: DomainToolDefinition = {
         args: {
           action: "plan_production_publish",
           outputPath: rawArgs.outputPath,
+          overwrite: rawArgs.overwrite,
           sheetSetName: rawArgs.sheetSetName,
           layoutNames: rawArgs.layoutNames,
           plotStyleTable: rawArgs.plotStyleTable,

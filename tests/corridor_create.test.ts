@@ -77,8 +77,12 @@ describe("civil3d_corridor create", () => {
       endStation: null,
       frequency: 10,
       frequencyAtCurves: null,
+      frequencyOptions: null,
       targetSurface: "Terreno Natural",
       corridorSurfaces: [{ name: "Calle 3 - Datum", linkCodes: ["Datum"] }],
+      style: null,
+      codeSetStyle: null,
+      rebuild: true,
     });
   });
 });
@@ -112,6 +116,7 @@ describe("civil3d_corridor delete / surface / region_edit", () => {
     expect(sendCommandMock).toHaveBeenNthCalledWith(2, "addCorridorSurfaces", {
       corridorName: "Calle 3",
       corridorSurfaces: [{ name: "Top" }],
+      rebuild: true,
     });
     expect(sendCommandMock).toHaveBeenNthCalledWith(3, "deleteCorridorSurface", { corridorName: "Calle 3", corridorSurface: "Top" });
   });
@@ -133,6 +138,9 @@ describe("civil3d_corridor delete / surface / region_edit", () => {
       assemblyName: null,
       frequency: null,
       frequencyAtCurves: null,
+      frequencyOptions: null,
+      targetSurface: null,
+      rebuild: true,
     });
   });
 });
@@ -168,7 +176,7 @@ describe("civil3d_assembly create_subassembly chaining", () => {
     await createSubassembly.execute({
       action: "create_subassembly",
       assemblyName: "Calle 15 m",
-      subassemblyType: "UrbanCurbGutterGeneral",
+      subassemblyType: "Subassembly.UrbanCurbGutterGeneral",
       side: "Both",
       name: "Cordon",
       attachTo: "Carril",
@@ -176,7 +184,7 @@ describe("civil3d_assembly create_subassembly chaining", () => {
 
     expect(sendCommandMock).toHaveBeenCalledWith("createSubassembly", {
       assemblyName: "Calle 15 m",
-      subassemblyType: "UrbanCurbGutterGeneral",
+      subassemblyType: "Subassembly.UrbanCurbGutterGeneral",
       side: "Both",
       parameters: {},
       name: "Cordon",

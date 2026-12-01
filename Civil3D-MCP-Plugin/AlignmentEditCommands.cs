@@ -120,16 +120,22 @@ public static class AlignmentEditCommands
     var alignmentName = PluginRuntime.GetRequiredString(parameters, "alignmentName");
     var rawStation = PluginRuntime.GetRequiredDouble(parameters, "rawStation");
     var nominalStation = PluginRuntime.GetRequiredDouble(parameters, "nominalStation");
+    var direction = PluginRuntime.GetOptionalString(parameters, "direction") ?? "increasing";
+    // The type says whether stations grow after the equation, not how ahead compares to back.
+    var equationType = direction.ToLowerInvariant() switch
+    {
+      "increasing" => StationEquationType.Increasing,
+      "decreasing" => StationEquationType.Decreasing,
+      _ => throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"direction must be 'increasing' or 'decreasing' (got '{direction}')."),
+    };
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       var alignment = CivilObjectUtils.FindAlignmentByName(civilDoc, transaction, alignmentName);
       var writeAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(
         transaction, alignment.ObjectId, OpenMode.ForWrite);
+      AlignmentProfileHelpers.EnsureStationOnAlignment(rawStation, alignment);
 
-      var equationType = nominalStation >= rawStation
-        ? StationEquationType.Increasing
-        : StationEquationType.Decreasing;
       writeAlignment.StationEquations.Add(rawStation, nominalStation, equationType);
 
       return new Dictionary<string, object?>
@@ -137,7 +143,147 @@ public static class AlignmentEditCommands
         ["alignmentName"] = alignment.Name,
         ["rawStation"] = rawStation,
         ["nominalStation"] = nominalStation,
-        ["equationType"] = equationType.ToString(),
+        ["direction"] = equationType == StationEquationType.Increasing ? "increasing" : "decreasing",
+        ["stationEquations"] = AlignmentCommands.DescribeStationEquations(writeAlignment),
+        ["success"] = true,
+      };
+    });
+  }
+
+  // ─── alignmentDeleteStationEquation ──────────────────────────────────────
+
+  public static Task<object?> DeleteStationEquationAsync(JsonObject? parameters)
+  {
+    var alignmentName = PluginRuntime.GetRequiredString(parameters, "alignmentName");
+    var rawStation = PluginRuntime.GetRequiredDouble(parameters, "rawStation");
+    var tolerance = PluginRuntime.GetOptionalDouble(parameters, "tolerance") ?? 0.01;
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var alignment = CivilObjectUtils.FindAlignmentByName(civilDoc, transaction, alignmentName);
+      var writeAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, alignment.ObjectId, OpenMode.ForWrite);
+      var equations = writeAlignment.StationEquations;
+      var index = -1;
+      for (var i = 0; i < equations.Count; i++)
+      {
+        if (Math.Abs(equations[i].RawStationBack - rawStation) <= tolerance)
+        {
+          index = i;
+          break;
+        }
+      }
+      if (index < 0)
+      {
+        var existing = string.Join(", ", AlignmentCommands.DescribeStationEquations(writeAlignment).Select(e => e["rawStationBack"]));
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.OBJECT_NOT_FOUND",
+          $"No station equation at raw station {rawStation} (±{tolerance}) on '{alignment.Name}'. Existing raw stations: {(existing.Length > 0 ? existing : "none")}.");
+      }
+      var deletedRawStation = equations[index].RawStationBack;
+      equations.Remove(index);
+
+      return new Dictionary<string, object?>
+      {
+        ["alignmentName"] = alignment.Name,
+        ["deletedRawStation"] = deletedRawStation,
+        ["stationEquations"] = AlignmentCommands.DescribeStationEquations(writeAlignment),
+        ["success"] = true,
+      };
+    });
+  }
+
+  // ─── alignmentEdit ────────────────────────────────────────────────────────
+
+  public static Task<object?> EditAlignmentAsync(JsonObject? parameters)
+  {
+    var alignmentName = PluginRuntime.GetRequiredString(parameters, "alignmentName");
+    var newName = PluginRuntime.GetOptionalString(parameters, "newName");
+    var style = PluginRuntime.GetOptionalString(parameters, "style");
+    var labelSet = PluginRuntime.GetOptionalString(parameters, "labelSet");
+    var layer = PluginRuntime.GetOptionalString(parameters, "layer");
+    var startStation = PluginRuntime.GetOptionalDouble(parameters, "startStation");
+    if (newName == null && style == null && labelSet == null && layer == null && !startStation.HasValue)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "edit needs at least one of newName, style, labelSet, layer or startStation.");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var alignment = CivilObjectUtils.FindAlignmentByName(civilDoc, transaction, alignmentName);
+      var writeAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, alignment.ObjectId, OpenMode.ForWrite);
+      var changed = new List<string>();
+
+      if (!string.IsNullOrWhiteSpace(newName))
+      {
+        writeAlignment.Name = newName;
+        changed.Add("name");
+      }
+      if (!string.IsNullOrWhiteSpace(style))
+      {
+        writeAlignment.StyleId = LookupUtils.GetAlignmentStyleId(civilDoc, transaction, style);
+        changed.Add("style");
+      }
+      if (!string.IsNullOrWhiteSpace(labelSet))
+      {
+        writeAlignment.ImportLabelSet(LookupUtils.GetAlignmentLabelSetId(civilDoc, transaction, labelSet));
+        changed.Add("labelSet");
+      }
+      if (!string.IsNullOrWhiteSpace(layer))
+      {
+        writeAlignment.LayerId = LookupUtils.GetLayerId(database, transaction, layer);
+        changed.Add("layer");
+      }
+      if (startStation.HasValue)
+      {
+        writeAlignment.ReferencePointStation = startStation.Value;
+        changed.Add("startStation");
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["alignmentName"] = writeAlignment.Name,
+        ["changed"] = changed,
+        ["startStation"] = writeAlignment.StartingStation,
+        ["endStation"] = writeAlignment.EndingStation,
+        ["style"] = CivilObjectUtils.GetName(transaction.GetObject(writeAlignment.StyleId, OpenMode.ForRead)),
+        ["layer"] = writeAlignment.Layer,
+        ["success"] = true,
+      };
+    });
+  }
+
+  // ─── alignmentSetDesignSpeed ──────────────────────────────────────────────
+
+  public static Task<object?> SetDesignSpeedAsync(JsonObject? parameters)
+  {
+    var alignmentName = PluginRuntime.GetRequiredString(parameters, "alignmentName");
+    var replace = PluginRuntime.GetOptionalBool(parameters, "replace") ?? false;
+    if (PluginRuntime.GetParameter(parameters, "designSpeeds") is not JsonArray node || node.Count == 0)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "designSpeeds needs at least one {station, speed}.");
+    var speeds = node.Select(item => item is JsonObject o
+        ? (Station: PluginRuntime.GetRequiredDouble(o, "station"), Speed: PluginRuntime.GetRequiredDouble(o, "speed"))
+        : throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Each design speed must be {station, speed}."))
+      .ToList();
+    if (speeds.Any(s => !(s.Speed > 0)))
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Design speeds must be greater than 0.");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var alignment = CivilObjectUtils.FindAlignmentByName(civilDoc, transaction, alignmentName);
+      var writeAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, alignment.ObjectId, OpenMode.ForWrite);
+      foreach (var (station, _) in speeds)
+        AlignmentProfileHelpers.EnsureStationOnAlignment(station, alignment);
+
+      if (replace)
+      {
+        for (var i = writeAlignment.DesignSpeeds.Count - 1; i >= 0; i--)
+          writeAlignment.DesignSpeeds.Remove(i);
+      }
+      foreach (var (station, speed) in speeds)
+        writeAlignment.DesignSpeeds.Add(station, speed);
+
+      return new Dictionary<string, object?>
+      {
+        ["alignmentName"] = alignment.Name,
+        ["designSpeeds"] = AlignmentCommands.DescribeDesignSpeeds(writeAlignment),
         ["success"] = true,
       };
     });
@@ -175,32 +321,47 @@ public static class AlignmentEditCommands
     var alignmentName = PluginRuntime.GetRequiredString(parameters, "alignmentName");
     var offsetName = PluginRuntime.GetRequiredString(parameters, "offsetName");
     var offset = PluginRuntime.GetRequiredDouble(parameters, "offset");
+    var startStation = PluginRuntime.GetOptionalDouble(parameters, "startStation");
+    var endStation = PluginRuntime.GetOptionalDouble(parameters, "endStation");
+    if (startStation.HasValue != endStation.HasValue)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Pass both startStation and endStation, or neither for the full length.");
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       var baseAlignment = CivilObjectUtils.FindAlignmentByName(civilDoc, transaction, alignmentName);
-      var layerId = LookupUtils.GetLayerId(database, transaction, PluginRuntime.GetOptionalString(parameters, "layer"));
+      var layer = PluginRuntime.GetOptionalString(parameters, "layer");
+      var labelSet = PluginRuntime.GetOptionalString(parameters, "labelSet");
       var styleId = LookupUtils.GetAlignmentStyleId(civilDoc, transaction, PluginRuntime.GetOptionalString(parameters, "style"));
-      var labelSetId = LookupUtils.GetAlignmentLabelSetId(civilDoc, transaction, PluginRuntime.GetOptionalString(parameters, "labelSet"));
-      var siteId = LookupUtils.GetSiteId(civilDoc, transaction, null);
 
-      // Alignment.CreateOffsetAlignment(name, baseAlignmentId, offset, siteId, layerId, styleId, labelSetId)
-      var offsetAlignmentId = (ObjectId)(
-        CivilObjectUtils.InvokeStaticMethod(typeof(Alignment), "CreateOffsetAlignment",
-          offsetName, baseAlignment.ObjectId, offset, siteId, layerId, styleId, labelSetId)
-        ?? CivilObjectUtils.InvokeStaticMethod(typeof(Alignment), "CreateOffsetAlignment",
-          offsetName, baseAlignment.ObjectId, offset, layerId, styleId, labelSetId)
-        ?? throw new JsonRpcDispatchException(
-          "CIVIL3D.TRANSACTION_FAILED",
-          "Alignment.CreateOffsetAlignment is not available in this Civil 3D version."));
+      // Typed signatures verified in AeccDbMgd metadata; the old reflection probes used argument lists that do not exist.
+      ObjectId offsetAlignmentId;
+      if (startStation.HasValue)
+      {
+        AlignmentProfileHelpers.EnsureStationOnAlignment(startStation.Value, baseAlignment);
+        AlignmentProfileHelpers.EnsureStationOnAlignment(endStation!.Value, baseAlignment);
+        if (endStation.Value <= startStation.Value)
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "endStation must be greater than startStation.");
+        offsetAlignmentId = Alignment.CreateOffsetAlignment(offsetName, baseAlignment.ObjectId, offset, styleId, startStation.Value, endStation.Value);
+      }
+      else
+      {
+        offsetAlignmentId = Alignment.CreateOffsetAlignment(offsetName, baseAlignment.ObjectId, offset, styleId);
+      }
 
-      var offsetAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, offsetAlignmentId, OpenMode.ForRead);
+      var offsetAlignment = CivilObjectUtils.GetRequiredObject<Alignment>(transaction, offsetAlignmentId, OpenMode.ForWrite);
+      if (!string.IsNullOrWhiteSpace(layer))
+        offsetAlignment.LayerId = LookupUtils.GetLayerId(database, transaction, layer);
+      if (!string.IsNullOrWhiteSpace(labelSet))
+        offsetAlignment.ImportLabelSet(LookupUtils.GetAlignmentLabelSetId(civilDoc, transaction, labelSet));
 
       return new Dictionary<string, object?>
       {
         ["baseAlignmentName"] = baseAlignment.Name,
         ["offsetName"] = offsetAlignment.Name,
         ["offset"] = offset,
+        ["side"] = offset < 0 ? "left" : "right",
+        ["startStation"] = offsetAlignment.StartingStation,
+        ["endStation"] = offsetAlignment.EndingStation,
         ["handle"] = CivilObjectUtils.GetHandle(offsetAlignment),
         ["success"] = true,
       };

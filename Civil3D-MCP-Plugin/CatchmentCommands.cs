@@ -353,6 +353,258 @@ public static class CatchmentCommands
   }
 
   // ──────────────────────────────────────────────
+  //  Create Catchment
+  // ──────────────────────────────────────────────
+  public static Task<object?> CreateCatchmentAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "catchmentName");
+    var groupName = PluginRuntime.GetRequiredString(parameters, "groupName");
+    var surfaceName = PluginRuntime.GetRequiredString(parameters, "surfaceName");
+    var boundary = ReadBoundary(parameters);
+    var styleName = PluginRuntime.GetOptionalString(parameters, "styleName");
+    var networkName = PluginRuntime.GetOptionalString(parameters, "networkName");
+    var structureName = PluginRuntime.GetOptionalString(parameters, "structureName");
+    var runoffCoefficient = PluginRuntime.GetOptionalDouble(parameters, "runoffCoefficient");
+    var timeOfConcentration = PluginRuntime.GetOptionalDouble(parameters, "timeOfConcentration");
+    if ((networkName == null) != (structureName == null))
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Give networkName and structureName together (the structure the catchment discharges into).");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDocObject, database, transaction) =>
+    {
+      var civilDoc = (Autodesk.Civil.ApplicationServices.CivilDocument)civilDocObject;
+      if (TryFindCatchment(civilDoc, database, transaction, name) != null)
+        throw new JsonRpcDispatchException("CIVIL3D.CONFLICT", $"A catchment named '{name}' already exists. Nothing was created.");
+
+      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, surfaceName, OpenMode.ForRead);
+      Structure? structure = null;
+      Network? network = null;
+      if (networkName != null)
+      {
+        network = PipeNetworkCommands.FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+        structure = PipeNetworkCommands.FindStructureByName(network, transaction, structureName!, OpenMode.ForRead);
+      }
+
+      var groupCreated = false;
+      ObjectId groupId;
+      try
+      {
+        groupId = FindCatchmentGroupByName(civilDoc, database, transaction, groupName);
+      }
+      catch (JsonRpcDispatchException)
+      {
+        groupId = CatchmentGroup.Create(database, groupName);
+        groupCreated = true;
+      }
+
+      var styleId = ResolveCatchmentStyle(civilDoc, transaction, styleName);
+      var points = new Point3dCollection();
+      foreach (var point in boundary) points.Add(point);
+      ObjectId catchmentId;
+      try
+      {
+        catchmentId = Catchment.Create(name, styleId, groupId, surface.ObjectId, points);
+      }
+      catch (Exception exception)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Creating catchment '{name}' failed: {exception.Message.TrimEnd('.')}. Nothing was created.");
+      }
+
+      var catchment = CivilObjectUtils.GetRequiredObject<Catchment>(transaction, catchmentId, OpenMode.ForWrite);
+      if (runoffCoefficient.HasValue) catchment.RunoffCoefficient = runoffCoefficient.Value;
+      if (timeOfConcentration.HasValue) catchment.TimeOfConcentration = timeOfConcentration.Value;
+      if (structure != null)
+      {
+        try
+        {
+          catchment.ReferenceDischargeObjectId = structure.ObjectId;
+        }
+        catch (Exception exception)
+        {
+          throw new JsonRpcDispatchException(
+            "CIVIL3D.API_ERROR",
+            $"Catchment '{name}' could not discharge into structure '{structure.Name}': {exception.Message} Nothing was created.");
+        }
+      }
+
+      var detail = ToCatchmentDetail(catchment, transaction);
+      detail["groupCreated"] = groupCreated;
+      detail["created"] = true;
+      return detail;
+    });
+  }
+
+  // ──────────────────────────────────────────────
+  //  Accumulate flows through a gravity network
+  // ──────────────────────────────────────────────
+  // Rational method with one design intensity: each structure receives C·A of the catchments that discharge into
+  // it, and every pipe carries the C·A of everything upstream. Flow direction: from the higher to the lower pipe end.
+  public static Task<object?> AccumulateFlowsAsync(JsonObject? parameters)
+  {
+    var networkName = PluginRuntime.GetRequiredString(parameters, "networkName");
+    var intensity = PluginRuntime.GetOptionalDouble(parameters, "rainfallIntensity")
+      ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "rainfallIntensity is required (mm/h in metric drawings, in/h in imperial).");
+    var defaultC = PluginRuntime.GetOptionalDouble(parameters, "runoffCoefficient");
+
+    return CivilExecution.ReadAsync<object?>((doc, civilDocObject, database, transaction) =>
+    {
+      var civilDoc = (Autodesk.Civil.ApplicationServices.CivilDocument)civilDocObject;
+      var units = CivilObjectUtils.LinearUnits(database);
+      if (units == "other")
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "accumulate_flows needs a drawing in meters or feet (INSUNITS).");
+      var metric = units == "meters";
+      var network = PipeNetworkCommands.FindPipeNetworkByName(civilDoc, transaction, networkName, OpenMode.ForRead);
+
+      var structures = new Dictionary<ObjectId, Structure>();
+      foreach (ObjectId id in network.GetStructureIds())
+        structures[id] = CivilObjectUtils.GetRequiredObject<Structure>(transaction, id, OpenMode.ForRead);
+
+      var localCA = structures.Keys.ToDictionary(id => id, _ => 0.0);
+      var localArea = structures.Keys.ToDictionary(id => id, _ => 0.0);
+      var catchmentRows = new List<Dictionary<string, object?>>();
+      var warnings = new List<string>();
+      foreach (var groupId in GetCatchmentGroupIds(civilDoc, database))
+      {
+        foreach (var catchmentId in GetCatchmentIdsInGroup(transaction.GetObject(groupId, OpenMode.ForRead)))
+        {
+          var catchment = CivilObjectUtils.GetRequiredObject<Catchment>(transaction, catchmentId, OpenMode.ForRead);
+          var target = DischargeStructureId(catchment);
+          if (target.IsNull || !structures.ContainsKey(target)) continue;
+          var c = SafeGet(() => catchment.RunoffCoefficient);
+          if (c is not > 0)
+          {
+            if (defaultC is null) { warnings.Add($"Catchment '{catchment.Name}' has no runoff coefficient and no default was given: skipped."); continue; }
+            c = defaultC;
+          }
+          var area = catchment.Area2d;
+          localCA[target] += c!.Value * area;
+          localArea[target] += area;
+          catchmentRows.Add(new Dictionary<string, object?>
+          {
+            ["catchment"] = catchment.Name,
+            ["structure"] = structures[target].Name,
+            ["area"] = Math.Round(AreaInFlowUnits(area, metric), 4),
+            ["runoffCoefficient"] = c,
+          });
+        }
+      }
+
+      var pipes = new List<(Pipe Pipe, ObjectId Up, ObjectId Down)>();
+      foreach (ObjectId id in network.GetPipeIds())
+      {
+        var pipe = CivilObjectUtils.GetRequiredObject<Pipe>(transaction, id, OpenMode.ForRead);
+        var startUp = pipe.StartPoint.Z >= pipe.EndPoint.Z;
+        var up = startUp ? pipe.StartStructureId : pipe.EndStructureId;
+        var down = startUp ? pipe.EndStructureId : pipe.StartStructureId;
+        if (up.IsNull) { warnings.Add($"Pipe '{pipe.Name}' has no upstream structure: it only carries what reaches it, nothing."); }
+        pipes.Add((pipe, up, down));
+      }
+
+      // Kahn's topological order over structures; a cycle means the network has a loop or a reversed pipe.
+      var incoming = structures.Keys.ToDictionary(id => id, _ => 0);
+      foreach (var (_, up, down) in pipes)
+        if (!up.IsNull && !down.IsNull && incoming.ContainsKey(down)) incoming[down]++;
+      var queue = new Queue<ObjectId>(incoming.Where(entry => entry.Value == 0).Select(entry => entry.Key));
+      var totalCA = new Dictionary<ObjectId, double>(localCA);
+      var totalArea = new Dictionary<ObjectId, double>(localArea);
+      var pipeCA = new Dictionary<ObjectId, (double CA, double Area)>();
+      var visited = 0;
+      while (queue.Count > 0)
+      {
+        var id = queue.Dequeue();
+        visited++;
+        foreach (var (pipe, up, down) in pipes.Where(entry => entry.Up == id))
+        {
+          pipeCA[pipe.ObjectId] = (totalCA[id], totalArea[id]);
+          if (down.IsNull || !totalCA.ContainsKey(down)) continue;
+          totalCA[down] += totalCA[id];
+          totalArea[down] += totalArea[id];
+          if (--incoming[down] == 0) queue.Enqueue(down);
+        }
+      }
+      if (visited < structures.Count)
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.INVALID_INPUT",
+          $"Network '{networkName}' has a loop (or pipes whose slope points upstream): flows cannot be accumulated. Structures left: {string.Join(", ", incoming.Where(entry => entry.Value > 0).Select(entry => structures[entry.Key].Name))}.");
+
+      double Flow(double ca) => metric ? ca * intensity / 3.6e6 : ca / 43560.0 * intensity;
+      var flowUnits = metric ? "m3/s" : "cfs";
+      var pipeRows = pipes.Select(entry =>
+      {
+        var (ca, area) = pipeCA.TryGetValue(entry.Pipe.ObjectId, out var value) ? value : (0.0, 0.0);
+        return new Dictionary<string, object?>
+        {
+          ["pipe"] = entry.Pipe.Name,
+          ["from"] = entry.Up.IsNull ? null : structures[entry.Up].Name,
+          ["to"] = entry.Down.IsNull || !structures.ContainsKey(entry.Down) ? null : structures[entry.Down].Name,
+          ["contributingArea"] = Math.Round(AreaInFlowUnits(area, metric), 4),
+          ["weightedC"] = area > 0 ? Math.Round(ca / area, 3) : null,
+          ["designFlow"] = Math.Round(Flow(ca), 5),
+        };
+      }).ToList();
+
+      return new Dictionary<string, object?>
+      {
+        ["networkName"] = network.Name,
+        ["method"] = "rational",
+        ["rainfallIntensity"] = intensity,
+        ["intensityUnits"] = metric ? "mm/h" : "in/h",
+        ["areaUnits"] = metric ? "ha" : "ac",
+        ["flowUnits"] = flowUnits,
+        ["catchments"] = catchmentRows,
+        ["pipes"] = pipeRows,
+        ["perPipeDesignFlows"] = pipeRows.Select(row => new Dictionary<string, object?> { ["pipeName"] = row["pipe"], ["designFlow"] = row["designFlow"] }).ToList(),
+        ["warnings"] = warnings,
+        ["note"] = "One design intensity for the whole network (no time-of-concentration routing). perPipeDesignFlows can be passed to civil3d_pipe size_network.",
+      };
+    });
+  }
+
+  private static double AreaInFlowUnits(double drawingArea, bool metric) => metric ? drawingArea / 10000.0 : drawingArea / 43560.0;
+
+  private static ObjectId DischargeStructureId(Catchment catchment)
+  {
+    try { return catchment.ReferenceDischargeObjectId; }
+    catch { return ObjectId.Null; }
+  }
+
+  private static Catchment? TryFindCatchment(object civilDoc, Database database, Transaction transaction, string name)
+  {
+    try { return FindCatchmentByName(civilDoc, database, transaction, name, OpenMode.ForRead); }
+    catch (JsonRpcDispatchException) { return null; }
+  }
+
+  private static ObjectId ResolveCatchmentStyle(Autodesk.Civil.ApplicationServices.CivilDocument civilDoc, Transaction transaction, string? styleName)
+  {
+    var names = new List<string>();
+    foreach (ObjectId id in civilDoc.Styles.CatchmentStyles)
+    {
+      var style = CivilObjectUtils.GetRequiredObject<Autodesk.Civil.DatabaseServices.Styles.StyleBase>(transaction, id, OpenMode.ForRead);
+      if (styleName == null || string.Equals(style.Name, styleName, StringComparison.OrdinalIgnoreCase)) return id;
+      names.Add(style.Name);
+    }
+    throw ResponseShapes.NotFound("Catchment style", styleName ?? "(any)", names);
+  }
+
+  private static List<Point3d> ReadBoundary(JsonObject? parameters)
+  {
+    var array = PluginRuntime.GetParameter(parameters, "boundary") as JsonArray
+      ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "boundary is required: an array of {x, y} vertices (at least 3).");
+    var points = new List<Point3d>();
+    foreach (var node in array)
+    {
+      if (node is not JsonObject vertex || vertex["x"] is null || vertex["y"] is null)
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Each boundary vertex needs numeric x and y.");
+      points.Add(new Point3d(vertex["x"]!.GetValue<double>(), vertex["y"]!.GetValue<double>(), vertex["z"]?.GetValue<double>() ?? 0.0));
+    }
+    if (points.Count > 1 && points[0].DistanceTo(points[^1]) < 1e-9) points.RemoveAt(points.Count - 1);
+    if (points.Count < 3)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "boundary needs at least 3 distinct vertices.");
+    // Catchment.Create rejects an open ring ("Boundary is not a closed polygon"): repeat the first vertex.
+    points.Add(points[0]);
+    return points;
+  }
+
+  // ──────────────────────────────────────────────
   //  Helpers
   // ──────────────────────────────────────────────
 
@@ -392,6 +644,10 @@ public static class CatchmentCommands
   private static List<ObjectId> GetCatchmentIdsInGroup(AcDbObject? groupObj)
   {
     if (groupObj == null) return new List<ObjectId>();
+
+    // The real API is GetAllCatchmentIds (2026 and 2027); "GetCatchmentIds" never existed, so every group listed empty.
+    if (groupObj is CatchmentGroup group)
+      return group.GetAllCatchmentIds().Cast<ObjectId>().Where(id => !id.IsErased).ToList();
 
     var ids = new List<ObjectId>();
 

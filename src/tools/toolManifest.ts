@@ -38,6 +38,7 @@ import { PLUGIN_DOMAIN_DEFINITION } from "./domains/pluginDomain.js";
 import { DOCS_DOMAIN_DEFINITION } from "./domains/docsDomain.js";
 import { WORKFLOW_DOMAIN_DEFINITION } from "./domains/workflowDomain.js";
 import type { ToolCatalogEntry } from "./toolMetadata.js";
+import { CALL_META_KEYS, validKeysForAction } from "./parameterNormalization.js";
 
 export const MIGRATED_DOMAIN_DEFINITIONS = [
   ALIGNMENT_DOMAIN_DEFINITION,
@@ -93,6 +94,33 @@ export function findManifestAction(toolName: string, action: string): ManifestAc
     }
   }
   return undefined;
+}
+
+function findExposureByToolName(toolName: string): ManifestActionMatch["exposure"] | undefined {
+  for (const definition of MIGRATED_DOMAIN_DEFINITIONS as DomainToolDefinition[]) {
+    const exposure = definition.exposures.find((candidate) => candidate.toolName === toolName);
+    if (exposure) return exposure;
+  }
+  return undefined;
+}
+
+// Orchestrate fills route params (alignmentName, surfaceName, name…) from the request and the
+// selection for every route; under CIVIL3D_STRICT_PARAMS the keys the target action does not take
+// would turn into "Unknown parameter(s)" errors.
+export function pickArgsForTool(
+  toolName: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const exposure = findExposureByToolName(toolName);
+  if (!exposure) return args;
+  const actionName = typeof args.action === "string"
+    ? args.action
+    : exposure.supportedActions.length === 1 ? exposure.supportedActions[0] : undefined;
+  const match = actionName ? findManifestAction(toolName, actionName) : undefined;
+  const valid = new Set(validKeysForAction(exposure, match?.actionDefinition));
+  if ("action" in exposure.inputShape) valid.add("action");
+  CALL_META_KEYS.forEach((key) => valid.add(key));
+  return Object.fromEntries(Object.entries(args).filter(([key]) => valid.has(key)));
 }
 
 export function registerManifestTools(server: McpServer) {

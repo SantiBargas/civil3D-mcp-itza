@@ -19,6 +19,8 @@ const FeatureLineListResponseSchema = z.object({
   featureLines: z.array(FeatureLineSummarySchema),
 });
 
+const MaxVerticesSchema = z.number().int().positive().max(10000).optional().describe("feature_line_get: max vertices to return (default 1000, max 10000); vertexCount is always the full count.");
+
 const FeatureLineDetailResponseSchema = z.object({
   name: z.string(),
   handle: z.string(),
@@ -27,6 +29,7 @@ const FeatureLineDetailResponseSchema = z.object({
   length: z.number(),
   vertexCount: z.number(),
   vertices: z.array(Point3DSchema),
+  verticesTruncated: z.boolean().optional(),
   minElevation: z.number(),
   maxElevation: z.number(),
   units: z.string(),
@@ -55,6 +58,7 @@ const canonicalGradingInputShape = {
     "feature_line_create",
   ]),
   name: z.string().optional(),
+  maxVertices: MaxVerticesSchema,
   description: z.string().optional(),
   useProjection: z.boolean().optional(),
   surfaceName: z.string().optional(),
@@ -174,6 +178,7 @@ const FeatureLineListArgsSchema = z.object({
 const FeatureLineGetArgsSchema = z.object({
   action: z.literal("feature_line_get"),
   name: z.string(),
+  maxVertices: MaxVerticesSchema,
 });
 
 const FeatureLineExportArgsSchema = z.object({
@@ -403,7 +408,7 @@ export const GRADING_DOMAIN_DEFINITION: DomainToolDefinition = {
       safeForRetry: true,
       pluginMethods: ["getFeatureLine"],
       execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("getFeatureLine", { name: args.name }),
+        async (appClient) => await appClient.sendCommand("getFeatureLine", { name: args.name, maxVertices: args.maxVertices ?? null }),
       ),
     },
     feature_line_export_as_polyline: {

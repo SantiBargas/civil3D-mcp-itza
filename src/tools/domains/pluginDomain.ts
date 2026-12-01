@@ -8,6 +8,8 @@ const HealthResponseSchema = z.object({
   pluginVersion: z.string().optional(),
   drawingLoaded: z.boolean(),
   operationInProgress: z.boolean(),
+  hostIdle: z.boolean().optional(),
+  modalDialogs: z.array(z.string()).optional(),
   currentOperation: z.string().nullable(),
   queueDepth: z.number(),
   queueCapacity: z.number(),
@@ -49,7 +51,7 @@ export const PLUGIN_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_health",
       displayName: "Civil 3D Health",
-      description: "Reports the status of the Civil 3D connection and plugin.",
+      description: "Reports the status of the Civil 3D connection and plugin. hostIdle:false with modalDialogs means a dialog in Civil 3D blocks every action until it is closed.",
       inputShape: {},
       supportedActions: ["health"],
       resolveAction: () => ({ action: "health", args: { action: "health" } }),

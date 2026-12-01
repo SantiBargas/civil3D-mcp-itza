@@ -17,12 +17,13 @@ public static class AssemblyCreationCommands
   {
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
+      var corridorsByAssembly = GetCorridorsByAssembly(civilDoc, transaction);
       var assemblies = civilDoc.AssemblyCollection
         .Select(id => CivilObjectUtils.GetRequiredObject<Assembly>(transaction, id, OpenMode.ForRead))
         .Select(assembly =>
         {
           var summary = ToAssemblySummary(assembly);
-          summary["usedByCorridors"] = new List<string>();
+          summary["usedByCorridors"] = corridorsByAssembly.TryGetValue(assembly.ObjectId, out var corridors) ? corridors : new List<string>();
           // Layers of the assembly and its subassemblies, to freeze them in sheet viewports.
           var layers = new SortedSet<string>(StringComparer.OrdinalIgnoreCase) { assembly.Layer };
           foreach (ObjectId subassemblyId in GetSubassemblyIds(assembly))
@@ -85,7 +86,12 @@ public static class AssemblyCreationCommands
 
   private static List<string> GetCorridorsUsingAssembly(CivilDocument civilDoc, Transaction transaction, ObjectId assemblyId)
   {
-    var usedByCorridors = new List<string>();
+    return GetCorridorsByAssembly(civilDoc, transaction).TryGetValue(assemblyId, out var corridors) ? corridors : new List<string>();
+  }
+
+  private static Dictionary<ObjectId, List<string>> GetCorridorsByAssembly(CivilDocument civilDoc, Transaction transaction)
+  {
+    var result = new Dictionary<ObjectId, List<string>>();
     foreach (ObjectId corridorId in civilDoc.CorridorCollection)
     {
       var corridor = CivilObjectUtils.GetRequiredObject<Corridor>(transaction, corridorId, OpenMode.ForRead);
@@ -93,12 +99,14 @@ public static class AssemblyCreationCommands
       {
         foreach (BaselineRegion region in baseline.BaselineRegions)
         {
-          if (region.AssemblyId == assemblyId && !usedByCorridors.Contains(corridor.Name))
-            usedByCorridors.Add(corridor.Name);
+          if (!result.TryGetValue(region.AssemblyId, out var names))
+            result[region.AssemblyId] = names = new List<string>();
+          if (!names.Contains(corridor.Name))
+            names.Add(corridor.Name);
         }
       }
     }
-    return usedByCorridors;
+    return result;
   }
 
   public static Task<object?> CreateAssemblyAsync(JsonObject? parameters)
@@ -117,6 +125,11 @@ public static class AssemblyCreationCommands
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
+      foreach (ObjectId existingId in civilDoc.AssemblyCollection)
+      {
+        if (string.Equals(CivilObjectUtils.GetRequiredObject<Assembly>(transaction, existingId, OpenMode.ForRead).Name, name, StringComparison.OrdinalIgnoreCase))
+          throw new JsonRpcDispatchException("CIVIL3D.CONFLICT", $"Assembly '{name}' already exists. Use another name or delete it first.");
+      }
       var assemblyId = civilDoc.AssemblyCollection.Add(name, assemblyType, new Point3d(insertX, insertY, 0));
       var assembly = CivilObjectUtils.GetRequiredObject<Assembly>(transaction, assemblyId, OpenMode.ForWrite);
       assembly.Description = description;
@@ -137,21 +150,24 @@ public static class AssemblyCreationCommands
   {
     var assemblyName = PluginRuntime.GetRequiredString(parameters, "assemblyName");
     var subassemblyType = PluginRuntime.GetRequiredString(parameters, "subassemblyType");
-    var side = PluginRuntime.GetRequiredString(parameters, "side");
-    if (!new[] { "Left", "Right", "Both" }.Contains(side, StringComparer.OrdinalIgnoreCase))
-      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "side must be Left, Right, or Both.");
+    // None (or omitted) = centered subassembly: Side is left untouched.
+    var side = PluginRuntime.GetOptionalString(parameters, "side") ?? "None";
+    var knownSide = new[] { "Left", "Right", "Both", "None" }.FirstOrDefault(s => s.Equals(side, StringComparison.OrdinalIgnoreCase));
+    if (knownSide == null)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "side must be Left, Right, Both, or None.");
+    side = knownSide;
 
     var baseName = PluginRuntime.GetOptionalString(parameters, "name");
     var attachTo = PluginRuntime.GetOptionalString(parameters, "attachTo");
     var attachPointIndex = PluginRuntime.GetOptionalInt(parameters, "attachPointIndex");
 
     var subParams = ReadParameters(parameters?["parameters"] as JsonObject);
+    if (subParams.ContainsKey("Side"))
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Do not pass Side inside parameters: use the side argument.");
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       var assembly = FindAssemblyByName(civilDoc, transaction, assemblyName, OpenMode.ForWrite);
-      var requestedSides = side.Equals("Both", StringComparison.OrdinalIgnoreCase)
-        ? new[] { "Left", "Right" }
-        : new[] { side };
+      var requestedSides = side == "Both" ? new[] { "Left", "Right" } : new[] { side };
       var created = new List<Dictionary<string, object?>>();
 
       foreach (var requestedSide in requestedSides)
@@ -159,10 +175,20 @@ public static class AssemblyCreationCommands
         var subassemblyName = string.IsNullOrWhiteSpace(baseName)
           ? $"{subassemblyType}-{requestedSide}-{Guid.NewGuid():N}"
           : requestedSides.Length > 1 ? $"{baseName}-{requestedSide}" : baseName!;
-        var subassemblyId = civilDoc.SubassemblyCollection.ImportStockSubassembly(
-          subassemblyName,
-          subassemblyType,
-          assembly.Location);
+        ObjectId subassemblyId;
+        try
+        {
+          subassemblyId = civilDoc.SubassemblyCollection.ImportStockSubassembly(
+            subassemblyName,
+            subassemblyType,
+            assembly.Location);
+        }
+        catch (Autodesk.AutoCAD.Runtime.Exception ex)
+        {
+          throw new JsonRpcDispatchException(
+            "CIVIL3D.INVALID_INPUT",
+            $"Civil 3D could not import stock subassembly '{subassemblyType}' ({ex.ErrorStatus}). Use the full .NET class (e.g. Subassembly.BasicLane); civil3d_assembly catalog_list lists them.");
+        }
 
         int? hookedPointIndex = null;
         if (string.IsNullOrWhiteSpace(attachTo))
@@ -179,12 +205,24 @@ public static class AssemblyCreationCommands
           hookedPointIndex = hookPoint.Index;
         }
 
-        var subassembly = CivilObjectUtils.GetRequiredObject<AcDbObject>(transaction, subassemblyId, OpenMode.ForWrite);
-        if (!Civil3DCompatibility.TrySetProperty(subassembly, "Side", requestedSide))
+        var subassembly = CivilObjectUtils.GetRequiredObject<Subassembly>(transaction, subassemblyId, OpenMode.ForWrite);
+        if (requestedSide == "None")
         {
-          throw new JsonRpcDispatchException(
-            "CIVIL3D.API_ERROR",
-            $"Stock subassembly '{subassemblyType}' does not expose a writable Side parameter. No implicit side was assumed.");
+          if (subassembly.HasSide)
+            throw new JsonRpcDispatchException(
+              "CIVIL3D.INVALID_INPUT",
+              $"Subassembly '{subassemblyType}' has a Side: pass side Left, Right or Both. The transaction was not committed.");
+        }
+        else if (!subassembly.HasSide)
+        {
+          if (requestedSides.Length > 1)
+            throw new JsonRpcDispatchException(
+              "CIVIL3D.INVALID_INPUT",
+              $"Subassembly '{subassemblyType}' is centered (no Side): side Both would create two overlapping copies. Use side None. The transaction was not committed.");
+        }
+        else
+        {
+          subassembly.Side = requestedSide == "Left" ? SubassemblySideType.Left : SubassemblySideType.Right;
         }
         var applied = ApplySubassemblyParameters(subassembly, subParams);
         if (applied.Count != subParams.Count)
@@ -194,6 +232,7 @@ public static class AssemblyCreationCommands
             "CIVIL3D.INVALID_INPUT",
             $"Subassembly '{subassemblyType}' has no writable parameter(s): {string.Join(", ", missing)}. The transaction was not committed.");
         }
+        RegenerateGeometry(subassembly);
 
         created.Add(new Dictionary<string, object?>
         {
@@ -218,29 +257,21 @@ public static class AssemblyCreationCommands
   public static Task<object?> EditAssemblyAsync(JsonObject? parameters)
   {
     var assemblyName = PluginRuntime.GetRequiredString(parameters, "assemblyName");
-    var subassemblyName = PluginRuntime.GetOptionalString(parameters, "subassemblyName");
+    var subassemblyName = PluginRuntime.GetRequiredString(parameters, "subassemblyName");
     var deleteSubassembly = PluginRuntime.GetOptionalBool(parameters, "delete") ?? false;
     var editParameters = ReadParameters(parameters?["parameters"] as JsonObject);
+    if (deleteSubassembly == (editParameters.Count > 0))
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "editAssembly needs either parameters or delete=true (not both). Use getAssembly to inspect.");
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var openMode = deleteSubassembly || editParameters.Count > 0 ? OpenMode.ForWrite : OpenMode.ForRead;
-      var assembly = FindAssemblyByName(civilDoc, transaction, assemblyName, openMode);
+      var assembly = FindAssemblyByName(civilDoc, transaction, assemblyName, OpenMode.ForWrite);
       var subassemblyIds = GetSubassemblyIds(assembly);
-
-      if (string.IsNullOrWhiteSpace(subassemblyName))
-      {
-        var subassemblies = subassemblyIds
-          .Select(id => CivilObjectUtils.GetRequiredObject<AcDbObject>(transaction, id, OpenMode.ForRead))
-          .Select(ToSubassemblySummary)
-          .ToList();
-        return new Dictionary<string, object?>
-        {
-          ["assemblyName"] = assemblyName,
-          ["subassemblyCount"] = subassemblies.Count,
-          ["subassemblies"] = subassemblies,
-        };
-      }
+      // Corridors keep the old geometry until rebuilt (and a rebuild does not always pick it up).
+      var usedByCorridors = GetCorridorsUsingAssembly(civilDoc, transaction, assembly.ObjectId);
+      var corridorNote = usedByCorridors.Count == 0
+        ? null
+        : $"Used by corridor(s) {string.Join(", ", usedByCorridors)}: rebuild them; if the change does not show, delete and recreate the corridor.";
 
       var targetId = subassemblyIds.FirstOrDefault(id =>
       {
@@ -253,12 +284,24 @@ public static class AssemblyCreationCommands
       var target = CivilObjectUtils.GetRequiredObject<AcDbObject>(transaction, targetId, OpenMode.ForWrite);
       if (deleteSubassembly)
       {
+        var children = subassemblyIds
+          .Where(id => id != targetId)
+          .Select(id => CivilObjectUtils.GetRequiredObject<Subassembly>(transaction, id, OpenMode.ForRead))
+          .Where(sa => sa.SubassemblyHookTo == targetId)
+          .Select(sa => sa.Name)
+          .ToList();
+        if (children.Count > 0)
+          throw new JsonRpcDispatchException(
+            "CIVIL3D.INVALID_INPUT",
+            $"Subassembly '{subassemblyName}' has subassemblies attached to it ({string.Join(", ", children)}). Delete those first.");
         target.Erase();
         return new Dictionary<string, object?>
         {
           ["assemblyName"] = assemblyName,
           ["subassemblyName"] = subassemblyName,
           ["deleted"] = true,
+          ["usedByCorridors"] = usedByCorridors,
+          ["note"] = corridorNote,
         };
       }
 
@@ -277,8 +320,24 @@ public static class AssemblyCreationCommands
         ["subassemblyName"] = subassemblyName,
         ["updatedParameters"] = updated,
         ["updated"] = updated.Count > 0,
+        ["usedByCorridors"] = usedByCorridors,
+        ["note"] = corridorNote,
       };
     });
+  }
+
+  // Side and parameter changes only reshape the points on Civil 3D's deferred regen, so an assembly get (or a
+  // child hooked to this subassembly) right after the commit still saw the unmirrored right-side geometry.
+  private static void RegenerateGeometry(Subassembly subassembly)
+  {
+    try
+    {
+      subassembly.Run();
+    }
+    catch (Autodesk.AutoCAD.Runtime.Exception ex)
+    {
+      PluginLog.Warn("AssemblyCreationCommands", $"Subassembly.Run failed ({ex.ErrorStatus}); its points refresh on the next regen.");
+    }
   }
 
   private static Dictionary<string, object?> ReadParameters(JsonObject? values)
@@ -429,12 +488,30 @@ public static class AssemblyCreationCommands
     {
       ["name"] = CivilObjectUtils.GetName(subassembly) ?? subassembly.Handle.ToString(),
       ["handle"] = CivilObjectUtils.GetHandle(subassembly),
-      ["type"] = subassembly.GetType().Name,
-      ["className"] = subassembly.GetType().Name,
-      ["side"] = Civil3DCompatibility.GetPropertyValue(subassembly, "Side")?.ToString()?.ToLowerInvariant() ?? "none",
-      ["parameters"] = Civil3DCompatibility.GetReadableScalarProperties(subassembly),
+      // The .NET type is always "Subassembly"; the stock class lives in the geometry generator.
+      ["className"] = subassembly is Subassembly generated ? GetSubassemblyClassName(generated) : subassembly.GetType().Name,
+      ["side"] = subassembly is Subassembly sided && sided.HasSide ? sided.Side.ToString().ToLowerInvariant() : "none",
+      ["parameters"] = subassembly is Subassembly withParams ? ReadSubassemblyParameters(withParams) : new Dictionary<string, object?>(),
       ["points"] = subassembly is Subassembly sa ? ReadSubassemblyPoints(sa) : new List<Dictionary<string, object?>>(),
     };
+  }
+
+  private static string GetSubassemblyClassName(Subassembly subassembly)
+  {
+    var generator = subassembly.GeometryGenerator;
+    var className = generator?.MacroOrClassName;
+    return string.IsNullOrWhiteSpace(className) ? subassembly.GetType().Name : className!;
+  }
+
+  // Only the subassembly's own input parameters: same keys that create_subassembly/edit accept.
+  private static Dictionary<string, object?> ReadSubassemblyParameters(Subassembly subassembly)
+  {
+    var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+    foreach (var param in subassembly.ParamsDouble) result[param.Key] = Math.Round(param.Value, 6);
+    foreach (var param in subassembly.ParamsLong) result[param.Key] = param.Value;
+    foreach (var param in subassembly.ParamsBool) result[param.Key] = param.Value;
+    foreach (var param in subassembly.ParamsString) result[param.Key] = param.Value;
+    return result;
   }
 
   // Offsets/elevations are in the assembly layout (relative to the assembly baseline point);

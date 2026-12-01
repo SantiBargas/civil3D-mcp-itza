@@ -45,14 +45,16 @@ public static class CorridorCommands
             ["startStation"] = region.StartStation,
             ["endStation"] = region.EndStation,
             ["frequency"] = region.AppliedAssemblySetting.FrequencyAlongTangents,
+            ["frequencyAtCurves"] = region.AppliedAssemblySetting.FrequencyAlongCurves,
           });
         }
 
         baselines.Add(new Dictionary<string, object?>
         {
           ["name"] = baseline.Name,
-          ["alignmentName"] = CivilObjectUtils.GetName(transaction.GetObject(baseline.AlignmentId, OpenMode.ForRead)) ?? string.Empty,
-          ["profileName"] = CivilObjectUtils.GetName(transaction.GetObject(baseline.ProfileId, OpenMode.ForRead)) ?? string.Empty,
+          ["baselineType"] = baseline.IsFeatureLineBased() ? "feature_line" : "alignment",
+          ["alignmentName"] = ReadName(transaction, baseline.AlignmentId),
+          ["profileName"] = ReadName(transaction, baseline.ProfileId),
           ["regions"] = regions,
         });
       }
@@ -147,7 +149,6 @@ public static class CorridorCommands
         {
           PluginLog.Error("Corridor", $"Unable to mark job {job.JobId} as failed.", failEx);
         }
-        job.CancellationSource = null;
       }
       finally
       {
@@ -226,7 +227,6 @@ public static class CorridorCommands
       ["regionCount"] = corridor.Baselines.Cast<Baseline>().Sum(baseline => baseline.BaselineRegions.Count),
       ["surfaceCount"] = ReadCorridorSurfaces(corridor, null).Count,
       ["state"] = GetCorridorState(corridor),
-      ["lastBuildTime"] = CivilObjectUtils.GetPropertyValue<DateTime?>(corridor, "RebuildDate")?.ToString("O"),
     };
   }
 
@@ -239,20 +239,34 @@ public static class CorridorCommands
         ["name"] = surface.Name,
         ["surfaceId"] = surface.SurfaceId == ObjectId.Null ? null : surface.SurfaceId.Handle.ToString(),
         ["boundaries"] = surface.Boundaries.Cast<CorridorSurfaceBoundary>().Select(boundary => boundary.Name).ToList(),
+        ["linkCodes"] = surface.LinkCodes(),
+        ["featureLineCodes"] = surface.FeatureLineCodes(),
+        ["overhangCorrection"] = surface.OverhangCorrection.ToString(),
       })
       .ToList();
   }
 
   private static List<Dictionary<string, object?>> ReadCorridorFeatureLines(Corridor corridor)
   {
-    var featureLines = corridor.FeatureLineCodeInfos;
-    return featureLines.Cast<FeatureLineCodeInfo>()
+    var pieces = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    foreach (Baseline baseline in corridor.Baselines)
+    {
+      var map = baseline.MainBaselineFeatureLines.FeatureLineCollectionMap;
+      foreach (var code in map.CodeNames())
+        pieces[code] = (pieces.TryGetValue(code, out var count) ? count : 0) + map[code].Count;
+    }
+
+    return corridor.FeatureLineCodeInfos.Cast<FeatureLineCodeInfo>()
       .Select(feature => new Dictionary<string, object?>
       {
         ["name"] = feature.CodeName,
+        ["pieces"] = pieces.TryGetValue(feature.CodeName, out var count) ? count : 0,
       })
       .ToList();
   }
+
+  private static string? ReadName(Transaction transaction, ObjectId id) =>
+    id.IsNull ? null : CivilObjectUtils.GetName(transaction.GetObject(id, OpenMode.ForRead));
 
   private static string GetCorridorState(Corridor corridor) => corridor.IsOutOfDate ? "out_of_date" : "built";
 

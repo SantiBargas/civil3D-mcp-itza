@@ -7,6 +7,17 @@ const Point2DSchema = z.object({
   y: z.number(),
 });
 
+const AlignmentPiSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  radius: z.number().positive().optional(),
+  spiralIn: z.number().min(0).optional(),
+  spiralOut: z.number().min(0).optional(),
+}).refine(
+  (point) => (point.spiralIn === undefined && point.spiralOut === undefined) || point.radius !== undefined,
+  { message: "spiralIn/spiralOut need a radius on the same point." },
+);
+
 const GenericAlignmentResponseSchema = z.object({}).passthrough();
 
 const AlignmentSummarySchema = z.object({
@@ -27,10 +38,36 @@ const AlignmentListResponseSchema = z.object({
 
 const AlignmentEntitySchema = z.object({
   index: z.number(),
-  type: z.enum(["line", "arc", "spiral"]),
+  entityId: z.number().optional(),
+  type: z.enum(["line", "arc", "spiral", "spiral_curve"]),
+  entityType: z.string().optional(),
   startStation: z.number(),
   endStation: z.number(),
   length: z.number(),
+  start: Point2DSchema.nullable().optional(),
+  end: Point2DSchema.nullable().optional(),
+  angleDegrees: z.number().optional().describe("Line direction, counter-clockwise from +X (math angle)."),
+  azimuthDegrees: z.number().optional().describe("Line azimuth, clockwise from north (0-360)."),
+  radius: z.number().optional(),
+  deltaDegrees: z.number().optional(),
+  direction: z.enum(["left", "right"]).optional(),
+  center: Point2DSchema.optional(),
+  piStation: z.number().optional(),
+  pi: Point2DSchema.optional(),
+  spiralLengths: z.array(z.number()).optional(),
+});
+
+const StationEquationSchema = z.object({
+  index: z.number(),
+  rawStationBack: z.number(),
+  stationBack: z.number(),
+  stationAhead: z.number(),
+  direction: z.enum(["increasing", "decreasing"]),
+});
+
+const DesignSpeedSchema = z.object({
+  station: z.number(),
+  speed: z.number(),
 });
 
 const AlignmentDetailResponseSchema = z.object({
@@ -46,6 +83,8 @@ const AlignmentDetailResponseSchema = z.object({
   entities: z.array(AlignmentEntitySchema),
   dependentProfiles: z.array(z.string()),
   dependentCorridors: z.array(z.string()),
+  stationEquations: z.array(StationEquationSchema).optional(),
+  designSpeeds: z.array(DesignSpeedSchema).optional(),
   isReference: z.boolean(),
 });
 
@@ -68,12 +107,12 @@ const AlignmentReportStationSampleSchema = z.object({
   station: z.number(),
   x: z.number(),
   y: z.number(),
-  offset: z.number(),
-  units: z.string(),
 });
 
 const AlignmentStationSamplesResponseSchema = z.object({
   samples: z.array(AlignmentReportStationSampleSchema),
+  offset: z.number().optional(),
+  units: z.string().optional(),
 });
 
 const AlignmentReportResponseSchema = z.object({
@@ -89,10 +128,13 @@ const AlignmentReportResponseSchema = z.object({
       line: z.number(),
       arc: z.number(),
       spiral: z.number(),
+      spiral_curve: z.number(),
     }),
     dependentProfileCount: z.number(),
     dependentCorridorCount: z.number(),
   }),
+  offset: z.number(),
+  units: z.string().optional(),
   stationSamples: z.array(AlignmentReportStationSampleSchema),
 });
 
@@ -106,20 +148,22 @@ const canonicalAlignmentInputShape = {
     "delete",
     "report",
     "add_tangent",
-    "add_spiral",
     "delete_entity",
     "set_station_equation",
-    "get_station_offset",
+    "delete_station_equation",
     "offset_create",
-    "widen_transition",
+    "edit",
+    "set_design_speed",
   ]),
   name: z.string().optional(),
   station: z.number().optional(),
-  offset: z.number().optional(),
+  offset: z.number().optional().describe("station_to_point/report: offset from the alignment; offset_create: distance of the new alignment (negative = left, positive = right)."),
   x: z.number().optional(),
   y: z.number().optional(),
-  points: z.array(Point2DSchema).optional(),
-  type: z.enum(["centerline", "offset"]).optional(),
+  points: z.array(AlignmentPiSchema).optional()
+    .describe("create: PIs in order. Interior PIs may carry radius (and spiralIn/spiralOut lengths, clothoid); if no point has a radius, Civil 3D adds curves with its default radius. If some PIs have a radius, the interior PIs without one stay as sharp angle points (no curve)."),
+  polylineHandle: z.string().optional().describe("create: build the alignment from this existing polyline (kept in the drawing) instead of points."),
+  addCurvesBetweenTangents: z.boolean().optional().describe("create with polylineHandle: let Civil 3D add default-radius curves at polyline vertices (default false)."),
   site: z.string().optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
@@ -130,22 +174,19 @@ const canonicalAlignmentInputShape = {
   startY: z.number().optional(),
   endX: z.number().optional(),
   endY: z.number().optional(),
-  passThroughX: z.number().optional(),
-  passThroughY: z.number().optional(),
-  radius: z.number().positive().optional(),
-  spiralType: z.enum(["clothoid", "cubic", "biquadratic"]).optional(),
-  startRadius: z.number().optional(),
-  endRadius: z.number().optional(),
-  length: z.number().positive().optional(),
   entityIndex: z.number().int().min(0).optional(),
   rawStation: z.number().optional(),
   nominalStation: z.number().optional(),
+  direction: z.enum(["increasing", "decreasing"]).optional().describe("set_station_equation: whether stations grow after the equation (default increasing)."),
+  tolerance: z.number().min(0).optional(),
   offsetName: z.string().optional(),
-  side: z.enum(["left", "right"]).optional(),
-  startStation: z.number().optional(),
+  startStation: z.number().optional().describe("offset_create: start of a partial offset; edit: new start station (reference point station)."),
   endStation: z.number().optional(),
-  startOffset: z.number().optional(),
-  endOffset: z.number().optional(),
+  newName: z.string().optional().describe("edit: rename the alignment."),
+  designSpeeds: z.array(z.object({ station: z.number(), speed: z.number().positive() })).optional()
+    .describe("set_design_speed: design speeds (km/h) by station; needed for superelevation."),
+  replace: z.boolean().optional().describe("set_design_speed: remove existing design speeds first."),
+  force: z.boolean().optional().describe("delete: delete even if a corridor baseline uses the alignment."),
 };
 
 const AlignmentListArgsSchema = z.object({
@@ -174,17 +215,30 @@ const AlignmentPointToStationArgsSchema = z.object({
 const AlignmentCreateArgsSchema = z.object({
   action: z.literal("create"),
   name: z.string(),
-  points: z.array(Point2DSchema).min(2),
-  type: z.enum(["centerline", "offset"]).optional(),
+  points: z.array(AlignmentPiSchema).min(2).optional(),
+  polylineHandle: z.string().optional(),
+  addCurvesBetweenTangents: z.boolean().optional(),
   site: z.string().optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
   labelSet: z.string().optional(),
-});
+}).refine(
+  (args) => (args.points === undefined) !== (args.polylineHandle === undefined),
+  { message: "Pass points (at least two) or polylineHandle, not both." },
+).refine(
+  (args) => {
+    const points = args.points ?? [];
+    return points.every((point, index) =>
+      (index > 0 && index < points.length - 1)
+      || (point.radius === undefined && point.spiralIn === undefined && point.spiralOut === undefined));
+  },
+  { message: "radius/spiralIn/spiralOut only go on interior points (not the first or last)." },
+);
 
 const AlignmentDeleteArgsSchema = z.object({
   action: z.literal("delete"),
   name: z.string(),
+  force: z.boolean().optional(),
 });
 
 const AlignmentReportArgsSchema = z.object({
@@ -204,24 +258,6 @@ const AlignmentAddTangentArgsSchema = z.object({
   endY: z.number(),
 });
 
-const AlignmentAddCurveArgsSchema = z.object({
-  action: z.literal("add_curve"),
-  name: z.string(),
-  passThroughX: z.number(),
-  passThroughY: z.number(),
-  radius: z.number().positive(),
-});
-
-const AlignmentAddSpiralArgsSchema = z.object({
-  action: z.literal("add_spiral"),
-  name: z.string(),
-  spiralType: z.enum(["clothoid", "cubic", "biquadratic"]).optional().default("clothoid"),
-  startX: z.number(),
-  startY: z.number(),
-  startRadius: z.number(),
-  endRadius: z.number(),
-  length: z.number().positive(),
-});
 
 const AlignmentDeleteEntityArgsSchema = z.object({
   action: z.literal("delete_entity"),
@@ -234,13 +270,14 @@ const AlignmentSetStationEquationArgsSchema = z.object({
   name: z.string(),
   rawStation: z.number(),
   nominalStation: z.number(),
+  direction: z.enum(["increasing", "decreasing"]).optional(),
 });
 
-const AlignmentGetStationOffsetArgsSchema = z.object({
-  action: z.literal("get_station_offset"),
+const AlignmentDeleteStationEquationArgsSchema = z.object({
+  action: z.literal("delete_station_equation"),
   name: z.string(),
-  x: z.number(),
-  y: z.number(),
+  rawStation: z.number(),
+  tolerance: z.number().min(0).optional(),
 });
 
 const AlignmentOffsetCreateArgsSchema = z.object({
@@ -248,20 +285,35 @@ const AlignmentOffsetCreateArgsSchema = z.object({
   name: z.string(),
   offsetName: z.string(),
   offset: z.number(),
+  startStation: z.number().optional(),
+  endStation: z.number().optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
   labelSet: z.string().optional(),
-});
+}).refine(
+  (args) => (args.startStation === undefined) === (args.endStation === undefined),
+  { message: "Pass both startStation and endStation, or neither for the full length." },
+);
 
-const AlignmentWidenTransitionArgsSchema = z.object({
-  action: z.literal("widen_transition"),
+const AlignmentEditArgsSchema = z.object({
+  action: z.literal("edit"),
   name: z.string(),
-  side: z.enum(["left", "right"]),
-  startStation: z.number(),
-  endStation: z.number(),
-  startOffset: z.number(),
-  endOffset: z.number(),
-  offsetName: z.string().optional(),
+  newName: z.string().optional(),
+  style: z.string().optional(),
+  labelSet: z.string().optional(),
+  layer: z.string().optional(),
+  startStation: z.number().optional(),
+}).refine(
+  (args) => args.newName !== undefined || args.style !== undefined || args.labelSet !== undefined
+    || args.layer !== undefined || args.startStation !== undefined,
+  { message: "edit needs at least one of newName, style, labelSet, layer or startStation." },
+);
+
+const AlignmentSetDesignSpeedArgsSchema = z.object({
+  action: z.literal("set_design_speed"),
+  name: z.string(),
+  designSpeeds: z.array(z.object({ station: z.number(), speed: z.number().positive() })).min(1),
+  replace: z.boolean().optional(),
 });
 
 function buildStationSequence(startStation: number, endStation: number, interval: number, maximumSamples: number) {
@@ -362,7 +414,8 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("createAlignment", {
           name: args.name,
           points: args.points,
-          type: args.type,
+          polylineHandle: args.polylineHandle,
+          addCurvesBetweenTangents: args.addCurvesBetweenTangents,
           site: args.site,
           style: args.style,
           layer: args.layer,
@@ -381,6 +434,7 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("deleteAlignment", {
           name: args.name,
+          force: args.force,
         }),
       ),
     },
@@ -410,20 +464,21 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
           maximumSamples,
         );
 
-        const stationSamples = AlignmentStationSamplesResponseSchema.parse(
+        const sampled = AlignmentStationSamplesResponseSchema.parse(
           await appClient.sendCommand("alignmentSampleStations", {
             name: args.name,
             stations,
             offset: args.offset ?? 0,
           }),
-        ).samples;
+        );
+        const stationSamples = sampled.samples;
 
         const entityTypeBreakdown = alignment.entities.reduce(
           (accumulator, entity) => {
             accumulator[entity.type] += 1;
             return accumulator;
           },
-          { line: 0, arc: 0, spiral: 0 },
+          { line: 0, arc: 0, spiral: 0, spiral_curve: 0 },
         );
 
         return {
@@ -439,6 +494,8 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
             dependentProfileCount: alignment.dependentProfiles.length,
             dependentCorridorCount: alignment.dependentCorridors.length,
           },
+          offset: sampled.offset ?? args.offset ?? 0,
+          units: sampled.units,
           stationSamples,
         };
       }),
@@ -461,43 +518,7 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         }),
       ),
     },
-    add_curve: {
-      action: "add_curve",
-      inputSchema: AlignmentAddCurveArgsSchema,
-      responseSchema: GenericAlignmentResponseSchema,
-      capabilities: ["create", "edit"],
-      requiresActiveDrawing: true,
-      safeForRetry: false,
-      pluginMethods: ["alignmentAddCurve"],
-      execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("alignmentAddCurve", {
-          alignmentName: args.name,
-          passThroughX: args.passThroughX,
-          passThroughY: args.passThroughY,
-          radius: args.radius,
-        }),
-      ),
-    },
-    add_spiral: {
-      action: "add_spiral",
-      inputSchema: AlignmentAddSpiralArgsSchema,
-      responseSchema: GenericAlignmentResponseSchema,
-      capabilities: ["create", "edit"],
-      requiresActiveDrawing: true,
-      safeForRetry: false,
-      pluginMethods: ["alignmentAddSpiral"],
-      execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("alignmentAddSpiral", {
-          alignmentName: args.name,
-          spiralType: args.spiralType,
-          startX: args.startX,
-          startY: args.startY,
-          startRadius: args.startRadius,
-          endRadius: args.endRadius,
-          length: args.length,
-        }),
-      ),
-    },
+
     delete_entity: {
       action: "delete_entity",
       inputSchema: AlignmentDeleteEntityArgsSchema,
@@ -526,22 +547,58 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: args.name,
           rawStation: args.rawStation,
           nominalStation: args.nominalStation,
+          direction: args.direction,
         }),
       ),
     },
-    get_station_offset: {
-      action: "get_station_offset",
-      inputSchema: AlignmentGetStationOffsetArgsSchema,
-      responseSchema: AlignmentPointToStationResponseSchema,
-      capabilities: ["query", "analyze"],
+    delete_station_equation: {
+      action: "delete_station_equation",
+      inputSchema: AlignmentDeleteStationEquationArgsSchema,
+      responseSchema: GenericAlignmentResponseSchema,
+      capabilities: ["edit", "delete"],
       requiresActiveDrawing: true,
-      safeForRetry: true,
-      pluginMethods: ["alignmentGetStationOffset"],
+      safeForRetry: false,
+      pluginMethods: ["alignmentDeleteStationEquation"],
       execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("alignmentGetStationOffset", {
+        async (appClient) => await appClient.sendCommand("alignmentDeleteStationEquation", {
           alignmentName: args.name,
-          x: args.x,
-          y: args.y,
+          rawStation: args.rawStation,
+          tolerance: args.tolerance,
+        }),
+      ),
+    },
+    edit: {
+      action: "edit",
+      inputSchema: AlignmentEditArgsSchema,
+      responseSchema: GenericAlignmentResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["alignmentEdit"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("alignmentEdit", {
+          alignmentName: args.name,
+          newName: args.newName,
+          style: args.style,
+          labelSet: args.labelSet,
+          layer: args.layer,
+          startStation: args.startStation,
+        }),
+      ),
+    },
+    set_design_speed: {
+      action: "set_design_speed",
+      inputSchema: AlignmentSetDesignSpeedArgsSchema,
+      responseSchema: GenericAlignmentResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["alignmentSetDesignSpeed"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("alignmentSetDesignSpeed", {
+          alignmentName: args.name,
+          designSpeeds: args.designSpeeds,
+          replace: args.replace,
         }),
       ),
     },
@@ -558,29 +615,11 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
           alignmentName: args.name,
           offsetName: args.offsetName,
           offset: args.offset,
+          startStation: args.startStation,
+          endStation: args.endStation,
           style: args.style,
           layer: args.layer,
           labelSet: args.labelSet,
-        }),
-      ),
-    },
-    widen_transition: {
-      action: "widen_transition",
-      inputSchema: AlignmentWidenTransitionArgsSchema,
-      responseSchema: GenericAlignmentResponseSchema,
-      capabilities: ["create", "edit"],
-      requiresActiveDrawing: true,
-      safeForRetry: false,
-      pluginMethods: ["alignmentWidenTransition"],
-      execute: async (args) => await withApplicationConnection(
-        async (appClient) => await appClient.sendCommand("alignmentWidenTransition", {
-          alignmentName: args.name,
-          side: args.side,
-          startStation: args.startStation,
-          endStation: args.endStation,
-          startOffset: args.startOffset,
-          endOffset: args.endOffset,
-          offsetName: args.offsetName,
         }),
       ),
     },
@@ -589,7 +628,7 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_alignment",
       displayName: "Civil 3D Alignment",
-      description: "Reads Civil 3D alignments, reports geometry, and manages editing actions through a single domain tool.",
+      description: "Reads Civil 3D alignments (get returns radius, PI, deflection and points per entity), creates them from PIs with radius/spirals or from a polyline, and edits them (tangents, station equations, offsets, name/style/label set/start station, design speeds) through a single domain tool.",
       inputShape: canonicalAlignmentInputShape,
       supportedActions: [
         "list",
@@ -600,12 +639,12 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         "delete",
         "report",
         "add_tangent",
-        "add_spiral",
         "delete_entity",
         "set_station_equation",
-        "get_station_offset",
+        "delete_station_equation",
         "offset_create",
-        "widen_transition",
+        "edit",
+        "set_design_speed",
       ],
       resolveAction: (rawArgs) => ({
         action: String(rawArgs.action ?? ""),
@@ -658,34 +697,7 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         },
       }),
     },
-    {
-      toolName: "civil3d_alignment_add_spiral",
-      displayName: "Civil 3D Alignment Add Spiral",
-      description: "Appends a spiral (transition curve) entity to a Civil 3D alignment. Clothoid, cubic, and biquadratic spiral types are supported.",
-      inputShape: {
-        alignmentName: z.string(),
-        spiralType: z.enum(["clothoid", "cubic", "biquadratic"]).optional().default("clothoid"),
-        startX: z.number(),
-        startY: z.number(),
-        startRadius: z.number(),
-        endRadius: z.number(),
-        length: z.number().positive(),
-      },
-      supportedActions: ["add_spiral"],
-      resolveAction: (rawArgs) => ({
-        action: "add_spiral",
-        args: {
-          action: "add_spiral",
-          name: rawArgs.alignmentName,
-          spiralType: rawArgs.spiralType,
-          startX: rawArgs.startX,
-          startY: rawArgs.startY,
-          startRadius: rawArgs.startRadius,
-          endRadius: rawArgs.endRadius,
-          length: rawArgs.length,
-        },
-      }),
-    },
+
     {
       toolName: "civil3d_alignment_delete_entity",
       displayName: "Civil 3D Alignment Delete Entity",
@@ -712,6 +724,7 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         alignmentName: z.string(),
         rawStation: z.number(),
         nominalStation: z.number(),
+        direction: z.enum(["increasing", "decreasing"]).optional(),
       },
       supportedActions: ["set_station_equation"],
       resolveAction: (rawArgs) => ({
@@ -721,29 +734,11 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
           name: rawArgs.alignmentName,
           rawStation: rawArgs.rawStation,
           nominalStation: rawArgs.nominalStation,
+          direction: rawArgs.direction,
         },
       }),
     },
-    {
-      toolName: "civil3d_alignment_get_station_offset",
-      displayName: "Civil 3D Alignment Get Station Offset",
-      description: "Returns the station, offset, and perpendicular distance of an XY point relative to a Civil 3D alignment.",
-      inputShape: {
-        alignmentName: z.string(),
-        x: z.number(),
-        y: z.number(),
-      },
-      supportedActions: ["get_station_offset"],
-      resolveAction: (rawArgs) => ({
-        action: "get_station_offset",
-        args: {
-          action: "get_station_offset",
-          name: rawArgs.alignmentName,
-          x: rawArgs.x,
-          y: rawArgs.y,
-        },
-      }),
-    },
+
     {
       toolName: "civil3d_alignment_offset_create",
       displayName: "Civil 3D Alignment Offset Create",
@@ -755,6 +750,8 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
         style: z.string().optional(),
         layer: z.string().optional(),
         labelSet: z.string().optional(),
+        startStation: z.number().optional(),
+        endStation: z.number().optional(),
       },
       supportedActions: ["offset_create"],
       resolveAction: (rawArgs) => ({
@@ -767,34 +764,8 @@ export const ALIGNMENT_DOMAIN_DEFINITION: DomainToolDefinition = {
           style: rawArgs.style,
           layer: rawArgs.layer,
           labelSet: rawArgs.labelSet,
-        },
-      }),
-    },
-    {
-      toolName: "civil3d_alignment_widen_transition",
-      displayName: "Civil 3D Alignment Widen Transition",
-      description: "Creates a variable-offset widening or narrowing transition region on a Civil 3D alignment.",
-      inputShape: {
-        alignmentName: z.string(),
-        side: z.enum(["left", "right"]),
-        startStation: z.number(),
-        endStation: z.number(),
-        startOffset: z.number(),
-        endOffset: z.number(),
-        offsetName: z.string().optional(),
-      },
-      supportedActions: ["widen_transition"],
-      resolveAction: (rawArgs) => ({
-        action: "widen_transition",
-        args: {
-          action: "widen_transition",
-          name: rawArgs.alignmentName,
-          side: rawArgs.side,
           startStation: rawArgs.startStation,
           endStation: rawArgs.endStation,
-          startOffset: rawArgs.startOffset,
-          endOffset: rawArgs.endOffset,
-          offsetName: rawArgs.offsetName,
         },
       }),
     },

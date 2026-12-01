@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withApplicationConnection } from "../../utils/ConnectionManager.js";
 import type { DomainToolDefinition } from "../domainRuntime.js";
+import { applyParamAliases } from "../paramAliases.js";
 
 const GenericQcResponseSchema = z.object({}).passthrough();
 
@@ -23,8 +24,8 @@ const canonicalQcInputShape = {
   maxGrade: z.number().optional(),
   minKValue: z.number().optional(),
   minCover: z.number().optional(),
-  maxSlope: z.number().optional(),
-  minSlope: z.number().optional(),
+  maxSlope: z.number().optional().describe("check_pipe_network: maximum slope in %."),
+  minSlope: z.number().optional().describe("check_pipe_network: minimum slope in %."),
   minVelocity: z.number().optional(),
   maxVelocity: z.number().optional(),
   spikeThreshold: z.number().optional(),
@@ -65,8 +66,8 @@ const QcPipeNetworkArgsSchema = z.object({
   action: z.literal("check_pipe_network"),
   name: z.string(),
   minCover: z.number().nonnegative().optional(),
-  maxSlope: z.number().positive().optional(),
-  minSlope: z.number().nonnegative().optional(),
+  maxSlope: z.number().positive().optional().describe("check_pipe_network: maximum slope in % (e.g. 10 = 10 %)."),
+  minSlope: z.number().nonnegative().optional().describe("check_pipe_network: minimum slope in % (e.g. 0.5 = 0.5 %)."),
   minVelocity: z.number().nonnegative().optional(),
   maxVelocity: z.number().positive().optional(),
 });
@@ -80,7 +81,7 @@ const QcSurfaceArgsSchema = z.object({
 
 const QcReportArgsSchema = z.object({
   action: z.literal("generate_report"),
-  outputPath: z.string(),
+  outputPath: z.string().optional().describe(".txt or .json file; omit to get the report text and findings in the response only."),
   overwrite: z.boolean().optional(),
   includeAlignments: z.boolean().optional(),
   includeProfiles: z.boolean().optional(),
@@ -152,8 +153,9 @@ export const QC_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("qcCheckPipeNetwork", {
           name: args.name,
           minCover: args.minCover ?? null,
-          maxSlope: args.maxSlope ?? null,
-          minSlope: args.minSlope ?? null,
+          // Percent in the schema (as in civil3d_pipe hydraulic_analysis); the plugin compares fractions.
+          maxSlope: typeof args.maxSlope === "number" ? args.maxSlope / 100 : null,
+          minSlope: typeof args.minSlope === "number" ? args.minSlope / 100 : null,
           minVelocity: args.minVelocity ?? null,
           maxVelocity: args.maxVelocity ?? null,
         }),
@@ -211,7 +213,7 @@ export const QC_DOMAIN_DEFINITION: DomainToolDefinition = {
         "check_surface",
         "generate_report",
       ],
-      resolveAction: (rawArgs) => ({ action: String(rawArgs.action ?? ""), args: rawArgs }),
+      resolveAction: (rawArgs) => ({ action: String(rawArgs.action ?? ""), args: applyParamAliases(rawArgs, { check_alignment: [["alignmentName", "name"]], check_surface: [["surfaceName", "name"]] }) }),
     },
     {
       toolName: "civil3d_qc_check_alignment",
@@ -319,9 +321,9 @@ export const QC_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_qc_report_generate",
       displayName: "Civil 3D QC Report Generate",
-      description: "Runs a full QC pass over the active drawing and writes a consolidated report to disk.",
+      description: "Runs a full QC pass over the active drawing and returns a consolidated report (optionally written to a .txt or .json file).",
       inputShape: {
-        outputPath: z.string(),
+        outputPath: z.string().optional(),
         overwrite: z.boolean().optional(),
         includeAlignments: z.boolean().optional(),
         includeProfiles: z.boolean().optional(),

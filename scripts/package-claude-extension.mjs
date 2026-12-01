@@ -56,6 +56,35 @@ function run(command, args, cwd = repositoryRoot) {
   }
 }
 
+// Lists the tools the built server really exposes, so the manifest never drifts from the code.
+async function listBuiltTools() {
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const registerUrl = new URL("../build/tools/register.js", import.meta.url);
+  const { registerTools } = await import(registerUrl.href);
+
+  const server = new McpServer({ name: "civil3d-mcp", version: packageJson.version });
+  await registerTools(server);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "package-claude-extension", version: packageJson.version });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const { tools } = await client.listTools();
+  await client.close();
+  await server.close();
+
+  return tools
+    .map((tool) => ({ name: tool.name, description: firstSentence(tool.description ?? tool.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function firstSentence(text) {
+  const line = text.split("\n")[0].trim();
+  const match = line.match(/^.*?[.!?](\s|$)/);
+  return (match ? match[0] : line).trim();
+}
+
 async function sha256(filePath) {
   const contents = await readFile(filePath);
   return createHash("sha256").update(contents).digest("hex");
@@ -100,6 +129,9 @@ await requireFile(
 
 const manifest = JSON.parse(await readFile(manifestSourcePath, "utf8"));
 manifest.version = packageJson.version;
+manifest.display_name = `Civil 3D MCP (ITZA) ${packageJson.version}`;
+manifest.tools = await listBuiltTools();
+console.log(`Manifest lists ${manifest.tools.length} tools.`);
 
 await rm(stagingDirectory, { recursive: true, force: true });
 await mkdir(path.join(stagingDirectory, "server"), { recursive: true });

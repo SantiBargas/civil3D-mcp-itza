@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
+using Autodesk.Civil;
 using Autodesk.Civil.DatabaseServices;
 using CivilSurface = Autodesk.Civil.DatabaseServices.Surface;
 
@@ -18,7 +19,7 @@ public static partial class SurfaceCommands
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
       if (surface is not TinSurface tinSurface)
       {
         throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Point groups can only be added to TIN surfaces, not '{surface.GetType().Name}'.");
@@ -62,7 +63,7 @@ public static partial class SurfaceCommands
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name, allowReference: true);
       var previousStyle = CivilObjectUtils.GetName(transaction.GetObject(surface.StyleId, OpenMode.ForRead));
       surface.StyleId = LookupUtils.GetRequiredNamedStyleId(civilDoc.Styles.SurfaceStyles, transaction, styleName, "Surface style");
 
@@ -96,7 +97,7 @@ public static partial class SurfaceCommands
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name, allowReference: true);
       var generalProperties = surface.GetGeneralProperties();
       var terrainProperties = GetTerrainProperties(surface);
       List<(double Min, double Max)> ranges;
@@ -300,17 +301,28 @@ public static partial class SurfaceCommands
 
     // Reading hundreds of millions of points must not block AutoCAD's main thread.
     var cancellationToken = PluginRuntime.GetCurrentRequestCancellationToken();
+    if (boundary is { Count: < 3 })
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "boundary needs at least 3 points.");
+    }
+
+    // Fail on a duplicate name before spending minutes reading the file; the write re-checks it.
+    await CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      EnsureSurfaceNameAvailable(civilDoc, transaction, name);
+      return null;
+    });
+
+    // Point2dCollection's indexer is slow and AcGe objects are not meant for a worker thread.
+    var clip = boundary == null ? null : BuildPolygonClip(boundary);
     var las = await Task.Run(
-      () => LasReader.ReadThinned(filePath, classifications, gridSpacing, thinning == "min", maxPoints, cancellationToken),
+      () => LasReader.ReadThinned(filePath, classifications, gridSpacing, thinning == "min", maxPoints, cancellationToken, clip),
       cancellationToken);
 
     var vertices = new Point3dCollection();
     foreach (var point in las.Points)
     {
-      if (boundary == null || IsPointInPolygon(point.X, point.Y, boundary))
-      {
-        vertices.Add(point);
-      }
+      vertices.Add(point);
     }
 
     if (vertices.Count < 3)
@@ -323,10 +335,17 @@ public static partial class SurfaceCommands
 
     return await CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
+      EnsureSurfaceNameAvailable(civilDoc, transaction, name);
       var styleId = LookupUtils.GetSurfaceStyleId(civilDoc, transaction, style);
       var surfaceId = CreateTinSurface(name, styleId);
       var surface = CivilObjectUtils.GetRequiredObject<TinSurface>(transaction, surfaceId, OpenMode.ForWrite);
       surface.AddVertices(vertices);
+      if (boundary != null)
+      {
+        // Without an outer boundary the TIN spans the convex hull of the clipped points, with long
+        // triangles along concave edges of the clip polygon.
+        surface.BoundariesDefinition.AddBoundaries(boundary, 1.0, SurfaceBoundaryType.Outer, true);
+      }
       ApplySurfaceLayer(surface, layer, civilDoc, database, transaction);
       if (!string.IsNullOrWhiteSpace(description))
       {
@@ -348,6 +367,7 @@ public static partial class SurfaceCommands
         ["gridSpacing"] = gridSpacing,
         ["thinning"] = thinning,
         ["verticesAdded"] = vertices.Count,
+        ["outerBoundaryAdded"] = boundary != null,
         ["surfacePointCount"] = generalProperties.NumberOfPoints,
         ["numberOfTriangles"] = GetTriangleCount(surface),
         ["minimumElevation"] = generalProperties.MinimumElevation,
@@ -424,5 +444,413 @@ public static partial class SurfaceCommands
     }
 
     return new Point2d(point["x"]!.GetValue<double>(), point["y"]!.GetValue<double>());
+  }
+
+  public static Task<object?> ListSurfaceBoundariesAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+
+    return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForRead);
+      var definition = surface.BoundariesDefinition;
+      var boundaries = new List<Dictionary<string, object?>>();
+      for (var index = 0; index < definition.Count; index++)
+      {
+        var operation = definition[index];
+        var vertexCount = 0;
+        foreach (var boundary in operation)
+        {
+          vertexCount += boundary.Vertices.Count;
+        }
+
+        boundaries.Add(new Dictionary<string, object?>
+        {
+          ["index"] = index,
+          ["name"] = operation.Name,
+          ["boundaryType"] = operation.BoundaryType.ToString(),
+          ["enabled"] = operation.Enabled,
+          ["polygonCount"] = operation.Count,
+          ["vertexCount"] = vertexCount,
+          ["midOrdinateDistance"] = operation.MidOrdinateDistance,
+        });
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["boundaryCount"] = boundaries.Count,
+        ["boundaries"] = boundaries,
+      };
+    });
+  }
+
+  public static Task<object?> RemoveSurfaceBoundaryAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var boundaryName = PluginRuntime.GetOptionalString(parameters, "boundaryName");
+    var boundaryIndex = PluginRuntime.GetOptionalInt(parameters, "boundaryIndex");
+    if ((boundaryName == null) == (boundaryIndex == null))
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Pass exactly one of 'boundaryName' or 'boundaryIndex'.");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      var definition = surface.BoundariesDefinition;
+      var names = new List<string>();
+      for (var i = 0; i < definition.Count; i++)
+      {
+        names.Add(definition[i].Name);
+      }
+
+      int index;
+      if (boundaryIndex is int requested)
+      {
+        if (requested < 0 || requested >= definition.Count)
+        {
+          throw new JsonRpcDispatchException(
+            "CIVIL3D.OBJECT_NOT_FOUND",
+            $"Surface '{surface.Name}' has {definition.Count} boundary definition(s); index {requested} does not exist.");
+        }
+
+        index = requested;
+      }
+      else
+      {
+        var matches = names
+          .Select((value, i) => (value, i))
+          .Where(pair => string.Equals(pair.value, boundaryName, StringComparison.OrdinalIgnoreCase))
+          .Select(pair => pair.i)
+          .ToList();
+        if (matches.Count != 1)
+        {
+          throw new JsonRpcDispatchException(
+            matches.Count == 0 ? "CIVIL3D.OBJECT_NOT_FOUND" : "CIVIL3D.CONFLICT",
+            $"{(matches.Count == 0 ? "No" : "More than one")} boundary named '{boundaryName}' on surface '{surface.Name}'. " +
+            $"Boundaries: {string.Join(", ", names.Select((value, i) => $"[{i}] {value}"))}. Use boundaryIndex.");
+        }
+
+        index = matches[0];
+      }
+
+      var removedName = names[index];
+      definition.RemoveAt(index);
+      surface.Rebuild();
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["removedIndex"] = index,
+        ["removedName"] = removedName,
+        ["remainingBoundaries"] = definition.Count,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
+      };
+    });
+  }
+
+  public static Task<object?> AddSurfaceContoursAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var handles = ParseOptionalHandles(parameters, "entityHandles")
+      ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "addSurfaceContours requires 'entityHandles'.");
+    var midOrdinate = PluginRuntime.GetOptionalDouble(parameters, "midOrdinateDistance") ?? 1.0;
+    // Civil 3D requires maximumDistance > weedingDistance, so 0/0 always failed; 100 is the supplementing distance its dialog uses.
+    var maximumDistance = PluginRuntime.GetOptionalDouble(parameters, "maximumDistance") ?? 100.0;
+    var weedingDistance = PluginRuntime.GetOptionalDouble(parameters, "weedingDistance") ?? 0.0;
+    var weedingAngle = PluginRuntime.GetOptionalDouble(parameters, "weedingAngle") ?? 0.0;
+    var description = PluginRuntime.GetOptionalString(parameters, "description");
+    if (midOrdinate <= 0 || maximumDistance < 0 || weedingDistance < 0 || weedingAngle < 0)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "midOrdinateDistance must be positive; maximumDistance, weedingDistance and weedingAngle must be >= 0.");
+    }
+    if (maximumDistance <= weedingDistance)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"maximumDistance ({maximumDistance}) must be greater than weedingDistance ({weedingDistance}).");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      if (surface is not TinSurface tinSurface)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Contour data can only be added to TIN surfaces, not '{surface.GetType().Name}'.");
+      }
+
+      var entityIds = ResolveEntityIds(database, transaction, handles);
+      var flatContours = entityIds.Cast<ObjectId>()
+        .Select(id => transaction.GetObject(id, OpenMode.ForRead))
+        .OfType<Curve>()
+        .Count(curve => Math.Abs(curve.StartPoint.Z) < 1e-9 && Math.Abs(curve.EndPoint.Z) < 1e-9);
+      var operation = tinSurface.ContoursDefinition.AddContours(entityIds, midOrdinate, maximumDistance, weedingDistance, weedingAngle);
+      if (!string.IsNullOrWhiteSpace(description))
+      {
+        operation.Description = description;
+      }
+
+      tinSurface.Rebuild();
+      var generalProperties = surface.GetGeneralProperties();
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["entityCount"] = entityIds.Count,
+        ["entitiesAtElevationZero"] = flatContours,
+        ["summary"] = operation.Summary,
+        ["surfacePointCount"] = generalProperties.NumberOfPoints,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
+        ["minimumElevation"] = generalProperties.MinimumElevation,
+        ["maximumElevation"] = generalProperties.MaximumElevation,
+        ["note"] = flatContours > 0
+          ? "Some entities are at elevation 0: set each polyline's elevation to its contour value before adding it."
+          : null,
+      };
+    });
+  }
+
+  public static Task<object?> SetSurfaceBuildOptionsAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var hasMaxLength = parameters?.ContainsKey("maximumTriangleLength") == true;
+    var hasBelow = parameters?.ContainsKey("excludeElevationsBelow") == true;
+    var hasAbove = parameters?.ContainsKey("excludeElevationsAbove") == true;
+    var maxLength = PluginRuntime.GetOptionalDouble(parameters, "maximumTriangleLength");
+    var below = PluginRuntime.GetOptionalDouble(parameters, "excludeElevationsBelow");
+    var above = PluginRuntime.GetOptionalDouble(parameters, "excludeElevationsAbove");
+    if (!hasMaxLength && !hasBelow && !hasAbove)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Pass maximumTriangleLength, excludeElevationsBelow and/or excludeElevationsAbove (null turns an option off).");
+    }
+
+    if (maxLength is <= 0)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "maximumTriangleLength must be positive (or null to turn it off).");
+    }
+
+    if (below is double low && above is double high && high <= low)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "excludeElevationsAbove must be greater than excludeElevationsBelow.");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      var options = surface.BuildOptions;
+      if (hasMaxLength)
+      {
+        options.UseMaximumTriangleLength = maxLength.HasValue;
+        if (maxLength is double length) options.MaximumTriangleLength = length;
+      }
+
+      if (hasBelow)
+      {
+        options.ExecludeMinimumElevation = below.HasValue;
+        if (below is double minimum) options.MinimumElevation = minimum;
+      }
+
+      if (hasAbove)
+      {
+        options.ExecludeMaximumElevation = above.HasValue;
+        if (above is double maximum) options.MaximumElevation = maximum;
+      }
+
+      surface.Rebuild();
+      var current = surface.BuildOptions;
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["maximumTriangleLength"] = current.UseMaximumTriangleLength ? current.MaximumTriangleLength : null,
+        ["excludeElevationsBelow"] = current.ExecludeMinimumElevation ? current.MinimumElevation : null,
+        ["excludeElevationsAbove"] = current.ExecludeMaximumElevation ? current.MaximumElevation : null,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
+      };
+    });
+  }
+
+  public static Task<object?> CreateVolumeSurfaceAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var baseSurfaceName = PluginRuntime.GetRequiredString(parameters, "baseSurface");
+    var comparisonSurfaceName = PluginRuntime.GetRequiredString(parameters, "comparisonSurface");
+    var style = PluginRuntime.GetOptionalString(parameters, "style");
+    var layer = PluginRuntime.GetOptionalString(parameters, "layer");
+    var description = PluginRuntime.GetOptionalString(parameters, "description");
+    var cutFactor = ParseOptionalPositive(parameters, "cutFactor");
+    var fillFactor = ParseOptionalPositive(parameters, "fillFactor");
+    var boundary = PluginRuntime.GetParameter(parameters, "boundary") is JsonArray
+      ? ParseRequiredPoint2dArray(parameters, "boundary", "boundary needs at least 3 points.")
+      : null;
+    if (boundary is { Count: < 3 })
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "boundary needs at least 3 points.");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      EnsureSurfaceNameAvailable(civilDoc, transaction, name);
+      var baseSurface = FindVolumeInputSurface(civilDoc, transaction, baseSurfaceName);
+      var comparisonSurface = FindVolumeInputSurface(civilDoc, transaction, comparisonSurfaceName);
+      if (baseSurface.ObjectId == comparisonSurface.ObjectId)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "baseSurface and comparisonSurface must be different surfaces.");
+      }
+
+      var surfaceId = string.IsNullOrWhiteSpace(style)
+        ? TinVolumeSurface.Create(name, baseSurface.ObjectId, comparisonSurface.ObjectId)
+        : TinVolumeSurface.Create(name, baseSurface.ObjectId, comparisonSurface.ObjectId, LookupUtils.GetSurfaceStyleId(civilDoc, transaction, style));
+      var surface = CivilObjectUtils.GetRequiredObject<TinVolumeSurface>(transaction, surfaceId, OpenMode.ForWrite);
+      ApplySurfaceLayer(surface, layer, civilDoc, database, transaction);
+
+      if (!string.IsNullOrWhiteSpace(description))
+      {
+        surface.Description = description;
+      }
+
+      if (cutFactor is double cut) surface.CutFactor = cut;
+      if (fillFactor is double fill) surface.FillFactor = fill;
+      if (boundary != null)
+      {
+        surface.BoundariesDefinition.AddBoundaries(boundary, 1.0, SurfaceBoundaryType.Outer, true);
+      }
+
+      surface.Rebuild();
+      var volumes = surface.GetVolumeProperties();
+      var units = CivilObjectUtils.LinearUnits(database);
+
+      return new Dictionary<string, object?>
+      {
+        ["name"] = surface.Name,
+        ["handle"] = CivilObjectUtils.GetHandle(surface),
+        ["type"] = "TINVolume",
+        ["style"] = CivilObjectUtils.GetName(transaction.GetObject(surface.StyleId, OpenMode.ForRead)),
+        ["baseSurface"] = baseSurface.Name,
+        ["comparisonSurface"] = comparisonSurface.Name,
+        ["boundaryAdded"] = boundary != null,
+        ["cutFactor"] = volumes.CutFactor,
+        ["fillFactor"] = volumes.FillFactor,
+        ["cutVolume"] = volumes.UnadjustedCutVolume,
+        ["fillVolume"] = volumes.UnadjustedFillVolume,
+        ["netVolume"] = volumes.UnadjustedNetVolume,
+        ["adjustedCutVolume"] = volumes.AdjustedCutVolume,
+        ["adjustedFillVolume"] = volumes.AdjustedFillVolume,
+        ["adjustedNetVolume"] = volumes.AdjustedNetVolume,
+        ["units"] = new Dictionary<string, object?> { ["volume"] = $"{units}^3" },
+        ["created"] = true,
+      };
+    });
+  }
+
+  public static Task<object?> PasteSurfaceAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var sourceName = PluginRuntime.GetRequiredString(parameters, "sourceSurface");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var source = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, sourceName, OpenMode.ForRead);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      if (surface is not TinSurface tinSurface)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Surfaces can only be pasted into TIN surfaces, not '{surface.GetType().Name}'.");
+      }
+
+      if (source.ObjectId == surface.ObjectId)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "A surface cannot be pasted into itself.");
+      }
+
+      tinSurface.PasteSurface(source.ObjectId);
+      tinSurface.Rebuild();
+      var generalProperties = surface.GetGeneralProperties();
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["pastedSurface"] = source.Name,
+        ["surfacePointCount"] = generalProperties.NumberOfPoints,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
+        ["minimumElevation"] = generalProperties.MinimumElevation,
+        ["maximumElevation"] = generalProperties.MaximumElevation,
+        ["note"] = "The paste is a definition operation: later changes to the source surface update this one on rebuild.",
+      };
+    });
+  }
+
+  public static Task<object?> RaiseSurfaceAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var delta = PluginRuntime.GetRequiredDouble(parameters, "deltaElevation");
+    if (delta == 0)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "deltaElevation must not be 0.");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      var before = surface.GetGeneralProperties();
+      var beforeMin = before.MinimumElevation;
+      var beforeMax = before.MaximumElevation;
+      switch (surface)
+      {
+        case TinSurface tinSurface:
+          tinSurface.RaiseSurface(delta);
+          break;
+        case GridSurface gridSurface:
+          gridSurface.RaiseSurface(delta);
+          break;
+        default:
+          throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Raise/lower is not supported for surface type '{surface.GetType().Name}'.");
+      }
+
+      surface.Rebuild();
+      var after = surface.GetGeneralProperties();
+
+      return new Dictionary<string, object?>
+      {
+        ["surfaceName"] = surface.Name,
+        ["deltaElevation"] = delta,
+        ["minimumElevationBefore"] = beforeMin,
+        ["maximumElevationBefore"] = beforeMax,
+        ["minimumElevation"] = after.MinimumElevation,
+        ["maximumElevation"] = after.MaximumElevation,
+      };
+    });
+  }
+
+  public static Task<object?> RenameSurfaceAsync(JsonObject? parameters)
+  {
+    var name = PluginRuntime.GetRequiredString(parameters, "name");
+    var newName = PluginRuntime.GetOptionalString(parameters, "newName")?.Trim();
+    var description = PluginRuntime.GetOptionalString(parameters, "description");
+    if (string.IsNullOrEmpty(newName) && description == null)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Pass newName and/or description.");
+    }
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      var previousName = surface.Name;
+      if (!string.IsNullOrEmpty(newName))
+      {
+        EnsureSurfaceNameAvailable(civilDoc, transaction, newName, surface.ObjectId);
+        surface.Name = newName;
+      }
+
+      if (description != null)
+      {
+        surface.Description = description;
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["previousName"] = previousName,
+        ["name"] = surface.Name,
+        ["description"] = surface.Description,
+      };
+    });
   }
 }

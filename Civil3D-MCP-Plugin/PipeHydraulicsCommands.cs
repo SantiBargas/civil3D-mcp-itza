@@ -12,6 +12,9 @@ namespace Civil3DMcpPlugin;
 /// </summary>
 public static class PipeHydraulicsCommands
 {
+  // Drawing values carry float noise (0.59999 m of cover against a 0.6 m minimum): do not flag those.
+  private const double CriterionTolerance = 1e-4;
+
   // ─── calculatePipeNetworkHgl ────────────────────────────────────────────────
 
   public static Task<object?> CalculatePipeNetworkHglAsync(JsonObject? parameters)
@@ -155,11 +158,11 @@ public static class PipeHydraulicsCommands
 
         var pipeViolations = new List<string>();
         if (pipe.SlopePct < 0) pipeViolations.Add($"adverse slope {pipe.SlopePct:F3}% (end invert above start invert)");
-        else if (pipe.SlopePct < minSlope) pipeViolations.Add($"slope {pipe.SlopePct:F3}% < min {minSlope}%");
+        else if (pipe.SlopePct < minSlope - CriterionTolerance) pipeViolations.Add($"slope {pipe.SlopePct:F3}% < min {minSlope}%");
         if (velocity < minVelocity) pipeViolations.Add($"velocity {velocity:F2} < min {minVelocity} {units.Velocity}");
         if (velocity > maxVelocity) pipeViolations.Add($"velocity {velocity:F2} > max {maxVelocity} {units.Velocity}");
         if (capacityRatio > 1.0) pipeViolations.Add($"flow {flow:F3} exceeds capacity {qFull:F3} {units.Flow}");
-        if (pipe.MinimumCover < minCoverDepth) pipeViolations.Add($"cover {pipe.MinimumCover:F2} < min {minCoverDepth} {units.Length}");
+        if (pipe.MinimumCover < minCoverDepth - CriterionTolerance) pipeViolations.Add($"cover {pipe.MinimumCover:F2} < min {minCoverDepth} {units.Length}");
 
         results.Add(new Dictionary<string, object?>
         {

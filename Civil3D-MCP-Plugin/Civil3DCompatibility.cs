@@ -23,7 +23,6 @@ internal static class Civil3DCompatibility
 
   private static readonly ConcurrentDictionary<PropertyKey, CachedProperty> PropertyCache = new();
   private static readonly ConcurrentDictionary<PropertyKey, CachedField> FieldCache = new();
-  private static readonly ConcurrentDictionary<Type, PropertyInfo[]> ScalarPropertyCache = new();
   private static readonly ConcurrentDictionary<MethodKey, CachedMethods> MethodCache = new();
   private static readonly ConcurrentDictionary<MethodFamilyKey, CachedMethods> MethodFamilyCache = new();
   private static readonly ConcurrentDictionary<LoadedStaticMethodKey, CachedMethods> LoadedStaticMethodCache = new();
@@ -150,37 +149,6 @@ internal static class Civil3DCompatibility
     }
   }
 
-  public static IReadOnlyDictionary<string, object?> GetReadableScalarProperties(object target)
-  {
-    var properties = ScalarPropertyCache.GetOrAdd(target.GetType(), static type =>
-      type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-        .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
-        .Where(property =>
-        {
-          var propertyType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
-          return propertyType == typeof(string)
-            || propertyType == typeof(bool)
-            || propertyType == typeof(int)
-            || propertyType == typeof(double);
-        })
-        .ToArray());
-
-    var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-    foreach (var property in properties)
-    {
-      try
-      {
-        values[property.Name] = property.GetValue(target);
-      }
-      catch
-      {
-        // Some Autodesk wrappers throw for state-dependent getters. Omit them.
-      }
-    }
-
-    return values;
-  }
-
   public static object? InvokeMethod(object? target, string methodName, params object?[] arguments)
   {
     if (target == null)
@@ -197,6 +165,55 @@ internal static class Civil3DCompatibility
     result = null;
     return target != null
       && TryInvokeCandidates(target.GetType(), target, methodName, isStatic: false, arguments, out result);
+  }
+
+  // Calls a one-enum-argument method (e.g. a style's GetDisplayStylePlan) once per enum member; members the
+  // instance rejects are skipped.
+  public static IEnumerable<(string Member, object? Result)> InvokeForEachEnumMember(object target, string methodName)
+  {
+    var method = target.GetType()
+      .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+      .FirstOrDefault(candidate => candidate.Name == methodName
+        && candidate.GetParameters() is { Length: 1 } parameters
+        && parameters[0].ParameterType.IsEnum);
+    if (method == null)
+    {
+      yield break;
+    }
+
+    foreach (var value in Enum.GetValues(method.GetParameters()[0].ParameterType))
+    {
+      object? result;
+      try
+      {
+        result = method.Invoke(target, new[] { value });
+      }
+      catch
+      {
+        continue;
+      }
+
+      yield return (value.ToString() ?? string.Empty, result);
+    }
+  }
+
+  public static Exception UnwrapInvocationException(Exception exception)
+  {
+    var current = exception;
+    while (true)
+    {
+      switch (current)
+      {
+        case TargetInvocationException { InnerException: { } inner }:
+          current = inner;
+          continue;
+        case AggregateException { InnerExceptions.Count: 1 } aggregate:
+          current = aggregate.InnerExceptions[0];
+          continue;
+        default:
+          return current;
+      }
+    }
   }
 
   public static object? InvokeStaticMethod(Type type, string methodName, params object?[] arguments)
@@ -429,5 +446,27 @@ internal static class Civil3DCompatibility
     }
 
     return false;
+  }
+
+  internal static object? InvokeDataShortcuts(Type api, string methodName, Type[] signature, params object?[] arguments)
+  {
+    var method = api.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static, null, signature, null)
+      ?? throw new JsonRpcDispatchException("CIVIL3D.UNSUPPORTED", $"DataShortcuts.{methodName} was not found in this Civil 3D version.");
+    try
+    {
+      return method.Invoke(null, arguments);
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException != null)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.TRANSACTION_FAILED", $"DataShortcuts.{methodName} failed: {exception.InnerException.Message}");
+    }
+  }
+
+  // AeccDataShortcutMgd.dll is not among the compile-time references (C_References), so DataShortcuts is reached by reflection.
+  internal static Type GetDataShortcutsType()
+  {
+    var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "AeccDataShortcutMgd")
+      ?? System.Reflection.Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(typeof(Autodesk.Civil.DataShortcuts.DataShortcutEntityType).Assembly.Location)!, "AeccDataShortcutMgd.dll"));
+    return assembly.GetType("Autodesk.Civil.DataShortcuts.DataShortcuts", throwOnError: true)!;
   }
 }

@@ -219,6 +219,9 @@ export const PROJECT_DOMAIN_DEFINITION: DomainToolDefinition = {
         sourceFilePath: z.string().optional(),
         objectName: z.string().optional(),
         objectType: z.enum(["surface", "alignment", "profile", "pipe_network"]).optional(),
+        projectFolder: z.string().optional(),
+        shortcutNames: z.array(z.string()).optional(),
+        dryRun: z.boolean().optional(),
       },
       supportedActions: ["data_shortcut_list", "data_shortcut_sync", "data_shortcut_create_reference"],
       operations: ["list", "sync", "create_reference"],
@@ -232,7 +235,7 @@ export const PROJECT_DOMAIN_DEFINITION: DomainToolDefinition = {
         args: rawArgs.action === "list"
           ? { action: "data_shortcut_list" }
           : rawArgs.action === "sync"
-            ? { action: "data_shortcut_sync" }
+            ? { action: "data_shortcut_sync", projectFolder: rawArgs.projectFolder, shortcutNames: rawArgs.shortcutNames, dryRun: rawArgs.dryRun }
             : {
               action: "data_shortcut_create_reference",
               sourceFilePath: rawArgs.sourceFilePath,

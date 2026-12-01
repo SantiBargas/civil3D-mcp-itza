@@ -357,93 +357,111 @@ referencias, `NETLOAD` cada sesión) pero conectó sin bugs y ya probó crear ge
        Va después del MCP («paso a paso»).
     6. **Demo para presentar** (más adelante): diseñar una calle escribiéndola, para las cámaras de la
        construcción.
+24. **Primera prueba en Claude Desktop y entrega a Joaquín (2026-11-27).** Se instaló el kit como lo
+    haría un usuario (bundle copiado + `.mcpb` en Desktop). Hallazgos: (a) el `.mcpb` no se instala con
+    doble clic, va por Configuración → Aplicación de escritorio → Extensiones y hay que habilitarlo;
+    (b) Desktop descartaba 3 tools (parcelas, secciones, láminas) porque su schema usaba tuplas de
+    draft-07, que Claude Code tolera → kit 1.2.7; (c) 4 prompts encadenados de prueba («sin preguntarme
+    en el medio», «decime qué falló») funcionaron y Desktop reportó 12 fallas de uso (no poder abrir un
+    dibujo, sin lista de láminas, QC incoherente, nombres de parámetros distintos, escala automática
+    rota en métrico, handles faltantes…) → arregladas en kit **1.2.8**, entregado a Joaquín el mismo
+    día. Conclusión: esta prueba «como usuario» encuentra bugs que los tests y Claude Code no ven; se
+    repite por dominio (tarea 2 de «Retomar acá» en `tareas.md`). Detalle en `CAMBIOS_ITZA.md` 11-27.
 
-## 8. Instalación paso a paso — Civil3D-mcp (Sacred-G) en cualquier máquina
+## 8. Instalación — civil3D-mcp-itza (Civil 3D 2026 y 2027)
 
-Guía reproducible basada en la instalación real hecha el 2026-09-21.
+Reescrita el 2026-11-24 (auditoría). Hay dos caminos: el **kit** para quien solo usa la
+herramienta (Joaquín, otra PC de ITZA) y el **camino de desarrollador** para modificar el código.
+Detalle técnico (en inglés) en [`docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md).
 
-### Requisitos previos
+El plugin es una DLL por versión: **2026 = .NET 8** (serie R25.1) y **2027 = .NET 10** (serie
+R26.0). Las dos viajan en un mismo bundle de autocarga `CivilMcpItza.bundle`
+(`Contents\2026\`, `Contents\2027\`); Civil 3D elige la suya solo. Las dos escuchan en el puerto
+**8080**: un solo Civil 3D con el plugin abierto a la vez.
 
-- Windows 10/11, Civil 3D 2026 (el repo solo valida oficialmente contra esta versión).
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (no alcanza con el runtime).
-- [Node.js](https://nodejs.org/) 18+.
-- [Git](https://git-scm.com/download/win).
-- Claude Code, Claude Desktop, Cursor o Cline como cliente MCP.
+### A. Usuario: instalar el kit
 
-### 1. Clonar e instalar el servidor Node
+1. Pedir el zip `civil3D-mcp-itza-kit-<versión>.zip` (lo genera `scripts\build-kit.ps1`, ver B.5)
+   y descomprimirlo. Trae `CivilMcpItza.bundle\`, `civil3d-mcp-itza-<versión>.mcpb` y `LEEME.txt`.
+2. Con Civil 3D cerrado, copiar `CivilMcpItza.bundle` a `%APPDATA%\Autodesk\ApplicationPlugins\`
+   (si había uno anterior, reemplazarlo entero).
+3. Abrir Civil 3D. Ante «Archivo ejecutable no firmado» elegir **Cargar siempre** (o agregar
+   `…\CivilMcpItza.bundle\Contents\2026` y `\Contents\2027` a la variable `TRUSTEDPATHS`).
+4. Instalar el `.mcpb` en Claude Desktop: Configuración → **Aplicación de escritorio → Extensiones**
+   y arrastrar el archivo a esa pantalla (o Configuración avanzada → Instalar extensión…), Instalar y
+   Guardar con los valores por defecto. **Después habilitarla** con su interruptor (queda
+   desactivada). El doble clic no funciona (Windows no asocia `.mcpb` a Claude) y «Plugins → Subir
+   plugin» tampoco (solo acepta `.zip/.plugin/.skill/.md`). Desde 1.2.8 se ve como «Civil 3D MCP
+   (ITZA) <versión>».
+5. Verificar: con un dibujo abierto, pedirle a Claude `civil3d_health` → `"connected": true` y la
+   versión de Civil 3D.
+
+La versión del kit sale de `package.json` (también la de la DLL y del `.mcpb`): cada kit que sale
+de la máquina lleva una versión nueva, así se sabe cuál tiene instalada cada uno.
+
+### B. Desarrollador: clonar, compilar y probar
+
+**Requisitos:** Windows 10/11, Civil 3D 2026 y/o 2027, [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+(2026) y [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (2027) — no alcanza con
+el runtime —, [Node.js](https://nodejs.org/) 18+, Git, y Claude Code como cliente.
+
+**1. Clonar e instalar el servidor Node**
 
 ```powershell
 cd C:\Users\<usuario>\Documents\GitHub
-git clone https://github.com/Sacred-G/Civil3D-mcp.git
-cd Civil3D-mcp
+git clone https://github.com/SantiBargas/civil3D-mcp-itza.git   # privado; upstream = Sacred-G/Civil3D-mcp
+cd civil3D-mcp-itza
 npm install
 npm run build
 ```
 
-### 2. Armar la carpeta de referencias de Civil 3D
-
-El proyecto no incluye (por licencia) los ensamblados administrados de Civil 3D — hay que
-copiarlos a mano desde la instalación local a una carpeta `C_References\` (default, relativa al
-repo) antes de compilar el plugin. Están repartidos en tres carpetas distintas:
+**2. Referencias de Civil 3D (una carpeta por versión, fuera de git por licencia)**
 
 ```powershell
-$refDir = "C:\Users\<usuario>\Documents\GitHub\civil3D-mcp-itza\C_References"
-New-Item -ItemType Directory -Force $refDir | Out-Null
-$acadRoot = "C:\Program Files\Autodesk\AutoCAD 2026"
-Copy-Item "$acadRoot\accoremgd.dll" $refDir
-Copy-Item "$acadRoot\acmgd.dll" $refDir
-Copy-Item "$acadRoot\AcDbMgd.dll" $refDir
-Copy-Item "$acadRoot\ACA\AecBaseMgd.dll" $refDir
-Copy-Item "$acadRoot\C3D\AeccDbMgd.dll" $refDir
-Copy-Item "$acadRoot\C3D\AeccPressurePipesMgd.dll" $refDir
+$repo = "C:\Users\<usuario>\Documents\GitHub\civil3D-mcp-itza"
+foreach ($v in @(@{ Anio = "2026"; Dir = "$repo\C_References" }, @{ Anio = "2027"; Dir = "$repo\C_References\2027" })) {
+  $acad = "C:\Program Files\Autodesk\AutoCAD $($v.Anio)"
+  if (-not (Test-Path $acad)) { continue }
+  New-Item -ItemType Directory -Force $v.Dir | Out-Null
+  Copy-Item "$acad\accoremgd.dll", "$acad\acmgd.dll", "$acad\AcDbMgd.dll" $v.Dir
+  Copy-Item "$acad\ACA\AecBaseMgd.dll" $v.Dir
+  Copy-Item "$acad\C3D\AeccDbMgd.dll", "$acad\C3D\AeccPressurePipesMgd.dll" $v.Dir
+}
 ```
 
-(ajustar `$acadRoot` si Civil 3D está instalado en otra ruta).
+**3. Compilar e instalar en el bundle: `scripts\civil3d.ps1`** (lo usa Claude; no hacen falta pasos
+a mano ni `NETLOAD`).
 
-### 3. Compilar el plugin
+| Comando | Qué hace |
+|---|---|
+| `-Compilar [-Ts] [-Abrir]` | Compila **las dos** DLL (2026 → `bin\Release\net8.0-windows`, 2027 → `bin\Release\net10.0-windows`, `obj-2027\`) **con Civil 3D abierto**; si alguna falla, no cierra nada. Si compilan: cierra Civil 3D, agrega el bundle a `TRUSTEDPATHS` de cada versión y copia cada DLL a `Contents\<año>`. `-Ts` también hace `npm run build` |
+| `-Compilar -Versiones 2026` | Solo esa versión (cierra solo ese Civil 3D) |
+| `-Abrir [-Version 2027] [-Dibujo x.dwg]` | Abre Civil 3D 2026 (default) o 2027 con la plantilla métrica (o el dwg) y espera a que el plugin escuche en 8080 |
+| `-Cerrar [-Version 2027]` | Cierre amable y, si no, forzado. Sin `-Version` cierra todo `acad.exe` |
 
-```powershell
-dotnet build .\Civil3D-MCP-Plugin\Civil3DMcpPlugin.csproj -c Release
-```
+Ejemplo del ciclo: guardar el dibujo → `.\scripts\civil3d.ps1 -Compilar -Ts -Abrir -Version 2027
+-Dibujo <dwg>` → si cambió `src/`, `/mcp` → Reconnect en Claude Code.
 
-Sale en `Civil3D-MCP-Plugin\bin\Release\net8.0-windows\Civil3DMcpPlugin.dll`.
+**4. Registrar el servidor MCP en Claude Code** (scope `user`; correrlo desde Bash, porque
+PowerShell se come el `--`):
 
-### 4. Cargar el plugin en Civil 3D
-
-En la línea de comandos de Civil 3D: `NETLOAD` → seleccionar el DLL del paso 3. Confirmar que el
-puerto TCP 8080 quedó escuchando (`Get-NetTCPConnection -LocalPort 8080` desde PowerShell debería
-mostrar el proceso `acad`). No hay auto-carga por bundle — hay que repetir esto cada vez que se
-abre Civil 3D, o configurar el Startup Suite de `APPLOAD` para que lo haga solo.
-
-### 5. Registrar el servidor MCP en el cliente
-
-**Claude Code** (scope `user`, config global — no queda atado a ningún repo):
-
-```powershell
+```bash
 claude mcp add --scope user --transport stdio civil3d-mcp -- powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\<usuario>\Documents\GitHub\civil3D-mcp-itza\scripts\claude-bootstrap-and-run.ps1"
 ```
 
-(Correrlo desde Bash, no desde PowerShell: PowerShell se come el `--` y `claude` falla con
-`unknown option '-NoProfile'`.)
+Permisos: agregar `"mcp__civil3d-mcp"` a `permissions.allow` de `~/.claude/settings.json` (sin eso,
+en modo auto se bloquea `civil3d_request_approval`), o abrir Claude Code dentro del repo, que trae
+`.mcp.json` y `.claude/settings.json`.
 
-(el script propio `npm run claude:add` intenta hacer esto automático, pero falló acá por un bug de
-escaping al encadenar `npm → powershell → claude`; correr el comando `claude mcp add` directo
-funciona bien). Hace falta reiniciar Claude Code para que las tools queden disponibles en la
-sesión.
+**5. Armar un kit para otra máquina:** subir la versión (`npm version patch --no-git-tag-version`
+y `npm run version:sync`), regenerar la referencia con `npm run docs:generate` (si no, el CI falla
+por `docs/tools.generated.md` viejo) y correr `npm run kit` (= `powershell.exe -File scripts\build-kit.ps1`). Compila las dos DLL
+a `dist\kit\plugin-build` (no toca el bundle instalado ni Civil 3D), arma
+`dist\kit\civil3D-mcp-itza-kit-<versión>.zip` y deja los kits de versiones anteriores.
 
-**Claude Desktop:** el repo trae un instalador `.mcpb` (Settings → Extensions → Advanced settings →
-Install Extension) — ver el README del repo para el link de la release.
-
-**Permisos (Claude Code, desde 10-08):** agregar `"mcp__civil3d-mcp"` al `permissions.allow` de
-`~/.claude/settings.json`. Sin esa regla, en modo auto el clasificador bloquea
-`civil3d_request_approval` y no se puede modificar el dibujo. Alternativa sin configurar nada: abrir
-Claude Code dentro del repo sacred-g-itza, que trae `.mcp.json` y `.claude/settings.json` (ver
-`CAMBIOS_ITZA.md` 10-08).
-
-### 6. Verificar
-
-Con Civil 3D abierto y el plugin cargado, pedirle al agente que llame `civil3d_health` — debería
-devolver `"connected": true` y la versión real de Civil 3D.
+**6. Verificar:** `civil3d_health` como en A.5; tests con `npx vitest run` desde un shell con la
+ruta `C:\…` en mayúscula, y `npx tsc --noEmit`. Log del plugin:
+`%LOCALAPPDATA%\Civil3DMcpPlugin\plugin.log`.
 
 ## 9. Mapa de capacidades — caso loteo (2026-09-25)
 

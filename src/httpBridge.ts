@@ -5,6 +5,7 @@ import {
   executeRegisteredTool,
   listRegisteredToolNames,
 } from "./tools/toolHandlerRegistry.js";
+import { ApprovalRequiredError, ApprovalValidationError } from "./tools/approvalPolicy.js";
 import { executeToolCallViaOrchestrator } from "./tools/civil3d_orchestrate.js";
 import { createLogger } from "./utils/logger.js";
 import { Civil3DRpcError } from "./utils/SocketClient.js";
@@ -227,7 +228,7 @@ function statusForDomainCode(code: string): number {
   if (code === "CIVIL3D.AUTH_REQUIRED") return 401;
   if (code === "CIVIL3D.FORBIDDEN" || code === "CIVIL3D.PATH_NOT_ALLOWED" || code === "CIVIL3D.FILE_TYPE_NOT_ALLOWED") return 403;
   if (code === "CIVIL3D.OBJECT_NOT_FOUND" || code === "CIVIL3D.METHOD_NOT_FOUND") return 404;
-  if (code === "CIVIL3D.CONFLICT") return 409;
+  if (code === "CIVIL3D.CONFLICT" || code === "CIVIL3D.APPROVAL_REQUIRED" || code === "CIVIL3D.APPROVAL_INVALID") return 409;
   if (code === "CIVIL3D.CANCELLED") return 499;
   if (code === "CIVIL3D.REQUEST_TOO_LARGE") return 413;
   if (code === "CIVIL3D.TIMEOUT") return 504;
@@ -239,6 +240,9 @@ function mapHttpError(error: unknown): HttpBridgeError {
   if (error instanceof HttpBridgeError) return error;
   if (error instanceof Civil3DRpcError) {
     return new HttpBridgeError(statusForDomainCode(error.code), error.code, error.message);
+  }
+  if (error instanceof ApprovalRequiredError || error instanceof ApprovalValidationError) {
+    return new HttpBridgeError(409, error.code, error.message);
   }
 
   const message = error instanceof Error ? error.message : String(error);

@@ -27,9 +27,8 @@ public static class StmCommands
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      // The ExportSSA command opens the Storm and Sanitary Analysis export dialog.
-      // If a filePath is provided, we note it for the user; the dialog will still appear.
-      var commandString = "ExportSSA\n";
+      // Real Civil 3D 2026 command (c3d.cuix): "ExportSSA" is not a command, so the old call did nothing.
+      var commandString = "_.AeccExportStormSewerData\n";
 
       try
       {
@@ -43,7 +42,7 @@ public static class StmCommands
 
       return new Dictionary<string, object?>
       {
-        ["command"] = "ExportSSA",
+        ["command"] = "AeccExportStormSewerData",
         ["status"] = "initiated",
         ["message"] = "ExportSSA dialog opened. Choose a location to save the .STM file.",
         ["notes"] = new List<string>
@@ -72,7 +71,7 @@ public static class StmCommands
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       // The ImportSSA command opens the Storm and Sanitary Analysis import dialog.
-      var commandString = "ImportSSA\n";
+      var commandString = "_.AeccImportStormSewerData\n";
 
       try
       {
@@ -86,7 +85,7 @@ public static class StmCommands
 
       return new Dictionary<string, object?>
       {
-        ["command"] = "ImportSSA",
+        ["command"] = "AeccImportStormSewerData",
         ["status"] = "initiated",
         ["message"] = "ImportSSA dialog opened. Select the .STM file to import.",
         ["notes"] = new List<string>
@@ -106,7 +105,7 @@ public static class StmCommands
   {
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var commandString = "AnalyzeGravityNetwork\n";
+      var commandString = "_.AeccAnalyzeNetwork\n";
 
       try
       {
@@ -120,7 +119,7 @@ public static class StmCommands
 
       return new Dictionary<string, object?>
       {
-        ["command"] = "AnalyzeGravityNetwork",
+        ["command"] = "AeccAnalyzeNetwork",
         ["status"] = "initiated",
         ["message"] = "Storm and Sanitary Analysis dialog opened for gravity network analysis.",
         ["notes"] = new List<string>
@@ -146,7 +145,7 @@ public static class StmCommands
         new()
         {
           ["name"] = "export_stm",
-          ["command"] = "ExportSSA",
+          ["command"] = "AeccExportStormSewerData",
           ["status"] = "implemented",
           ["description"] = "Exports pipe network and catchment data to Hydraflow Storm Sewers (.STM) file format.",
           ["dialogRequired"] = true,
@@ -154,7 +153,7 @@ public static class StmCommands
         new()
         {
           ["name"] = "import_stm",
-          ["command"] = "ImportSSA",
+          ["command"] = "AeccImportStormSewerData",
           ["status"] = "implemented",
           ["description"] = "Imports Storm and Sanitary Analysis results from .STM file back into Civil 3D.",
           ["dialogRequired"] = true,
@@ -162,7 +161,7 @@ public static class StmCommands
         new()
         {
           ["name"] = "open_ssa",
-          ["command"] = "AnalyzeGravityNetwork",
+          ["command"] = "AeccAnalyzeNetwork",
           ["status"] = "implemented",
           ["description"] = "Opens the Storm and Sanitary Analysis dialog for gravity network analysis.",
           ["dialogRequired"] = true,

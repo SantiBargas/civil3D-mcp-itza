@@ -144,6 +144,8 @@ const canonicalHydrologyInputShape = {
     "copy_catchment_to_group",
     "get_catchment_flow_path",
     "get_catchment_boundary",
+    "create_catchment",
+    "accumulate_flows",
     "list_tc_methods",
     "calculate_tc",
     "generate_hydrograph",
@@ -173,6 +175,10 @@ const canonicalHydrologyInputShape = {
   intensityUnits: IntensityUnitsSchema.optional(),
   groupName: z.string().optional(),
   catchmentName: z.string().optional(),
+  boundary: z.array(z.object({ x: z.number(), y: z.number(), z: z.number().optional() })).optional(),
+  styleName: z.string().optional(),
+  structureName: z.string().optional(),
+  timeOfConcentration: z.number().optional(),
   targetGroupName: z.string().optional(),
   manningsCoefficient: z.number().optional(),
   curveNumber: z.number().optional(),
@@ -293,6 +299,30 @@ const SetCatchmentPropertiesArgsSchema = z.object({
   newName: z.string().optional(),
 });
 
+const CreateCatchmentArgsSchema = z.object({
+  action: z.literal("create_catchment"),
+  catchmentName: z.string().min(1),
+  groupName: z.string().min(1),
+  surfaceName: z.string().min(1),
+  boundary: z.array(z.object({ x: z.number(), y: z.number(), z: z.number().optional() })).min(3),
+  styleName: z.string().optional(),
+  networkName: z.string().optional(),
+  structureName: z.string().optional(),
+  runoffCoefficient: z.number().min(0).max(1).optional(),
+  timeOfConcentration: z.number().positive().optional(),
+}).superRefine((args, ctx) => {
+  if ((args.networkName === undefined) !== (args.structureName === undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["structureName"], message: "Give networkName and structureName together." });
+  }
+});
+
+const AccumulateFlowsArgsSchema = z.object({
+  action: z.literal("accumulate_flows"),
+  networkName: z.string().min(1),
+  rainfallIntensity: z.number().positive(),
+  runoffCoefficient: z.number().min(0).max(1).optional(),
+});
+
 const CopyCatchmentToGroupArgsSchema = z.object({
   action: z.literal("copy_catchment_to_group"),
   catchmentName: z.string(),
@@ -351,7 +381,6 @@ const ImportStmArgsSchema = z.object({
 
 const OpenStormSanitaryAnalysisArgsSchema = z.object({
   action: z.literal("open_storm_sanitary_analysis"),
-  filePath: z.string().optional(),
 });
 
 const WatershedRunoffWorkflowArgsSchema = z.object({
@@ -597,6 +626,44 @@ export const HYDROLOGY_DOMAIN_DEFINITION: DomainToolDefinition = {
           curveNumber: args.curveNumber,
           description: args.description,
           newName: args.newName,
+        }),
+      ),
+    },
+    create_catchment: {
+      action: "create_catchment",
+      inputSchema: CreateCatchmentArgsSchema,
+      responseSchema: GenericHydrologyResponseSchema,
+      capabilities: ["create"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["createCatchment"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("createCatchment", {
+          catchmentName: args.catchmentName,
+          groupName: args.groupName,
+          surfaceName: args.surfaceName,
+          boundary: args.boundary,
+          styleName: args.styleName,
+          networkName: args.networkName,
+          structureName: args.structureName,
+          runoffCoefficient: args.runoffCoefficient,
+          timeOfConcentration: args.timeOfConcentration,
+        }),
+      ),
+    },
+    accumulate_flows: {
+      action: "accumulate_flows",
+      inputSchema: AccumulateFlowsArgsSchema,
+      responseSchema: GenericHydrologyResponseSchema,
+      capabilities: ["query", "analyze"],
+      requiresActiveDrawing: true,
+      safeForRetry: true,
+      pluginMethods: ["accumulateFlows"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("accumulateFlows", {
+          networkName: args.networkName,
+          rainfallIntensity: args.rainfallIntensity,
+          runoffCoefficient: args.runoffCoefficient,
         }),
       ),
     },
@@ -846,6 +913,8 @@ export const HYDROLOGY_DOMAIN_DEFINITION: DomainToolDefinition = {
         "copy_catchment_to_group",
         "get_catchment_flow_path",
         "get_catchment_boundary",
+        "create_catchment",
+        "accumulate_flows",
         "list_tc_methods",
         "calculate_tc",
         "generate_hydrograph",

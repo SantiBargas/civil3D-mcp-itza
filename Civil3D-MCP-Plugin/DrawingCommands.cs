@@ -11,9 +11,12 @@ namespace Civil3DMcpPlugin;
 
 public static class DrawingCommands
 {
-  public static Task<object?> GetCivil3DHealthAsync()
+  public static async Task<object?> GetCivil3DHealthAsync()
   {
     var status = PluginRuntime.GetStatus();
+    // While a plugin operation runs the main thread is busy by design; probing would only add latency.
+    var hostIdle = !status.OperationInProgress && await CivilExecution.ProbeIdleAsync(TimeSpan.FromSeconds(2));
+    var modalDialogs = hostIdle ? new List<string>() : HostWindows.GetModalDialogTitles();
     var doc = App.DocumentManager.MdiActiveDocument;
     var process = System.Diagnostics.Process.GetCurrentProcess();
     var jobs = JobRegistry.GetStats();
@@ -25,6 +28,8 @@ public static class DrawingCommands
       ["pluginVersion"] = typeof(PluginEntry).Assembly.GetName().Version?.ToString(),
       ["drawingLoaded"] = doc != null,
       ["operationInProgress"] = status.OperationInProgress,
+      ["hostIdle"] = hostIdle,
+      ["modalDialogs"] = modalDialogs,
       ["currentOperation"] = status.CurrentOperation,
       ["queueDepth"] = status.QueueDepth,
       ["queueCapacity"] = status.QueueCapacity,
@@ -49,7 +54,7 @@ public static class DrawingCommands
       },
     };
 
-    return Task.FromResult<object?>(response);
+    return response;
   }
 
   public static Task<object?> GetDrawingInfoAsync()
@@ -99,13 +104,15 @@ public static class DrawingCommands
     });
   }
 
-  public static Task<object?> SaveDrawingAsync(JsonObject? parameters)
+  public static async Task<object?> SaveDrawingAsync(JsonObject? parameters)
   {
     var overwrite = PluginRuntime.GetOptionalBool(parameters, "overwrite") ?? false;
-    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    // Read context: committing the (empty) write transaction after SaveAs marked the drawing modified again.
+    var result = await CivilExecution.ReadAsync<Dictionary<string, object?>>((doc, civilDoc, database, transaction) =>
     {
       var saveAs = PluginRuntime.GetOptionalString(parameters, "saveAs");
-      var targetPath = string.IsNullOrWhiteSpace(saveAs) ? database.Filename : saveAs;
+      // A never-saved drawing reports its template (.dwt) as Database.Filename.
+      var targetPath = string.IsNullOrWhiteSpace(saveAs) ? (doc.IsNamedDrawing ? database.Filename : null) : saveAs;
       if (string.IsNullOrWhiteSpace(targetPath))
       {
         throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "saveDrawing requires 'saveAs' when the drawing has not been saved yet.");
@@ -124,6 +131,15 @@ public static class DrawingCommands
         ["filePath"] = targetPath,
       };
     });
+
+    // Releasing the document lock flags DBMOD again, so it is cleared only after the lock is gone.
+    result["unsavedChanges"] = await CivilExecution.RunInApplicationContextAsync(() =>
+    {
+      var database = App.DocumentManager.MdiActiveDocument?.Database;
+      if (database is not null) NativeDbmod.TryClear(database);
+      return Convert.ToInt32(App.GetSystemVariable("DBMOD") ?? 0) != 0;
+    });
+    return result;
   }
 
   public static async Task<object?> NewDrawingAsync(JsonObject? parameters)
@@ -147,6 +163,74 @@ public static class DrawingCommands
         ["filePath"] = createdDocument.Database.Filename,
         ["templatePath"] = templatePath,
       };
+    });
+  }
+
+  public static async Task<object?> OpenDrawingAsync(JsonObject? parameters)
+  {
+    var filePath = PluginRuntime.GetRequiredString(parameters, "filePath");
+    var readOnly = PluginRuntime.GetOptionalBool(parameters, "readOnly") ?? false;
+    filePath = FileBoundary.ResolveImportPath(filePath, ".dwg");
+    if (!File.Exists(filePath))
+      throw new JsonRpcDispatchException("CIVIL3D.NOT_FOUND", $"Drawing not found: {filePath}");
+
+    return await CivilExecution.RunInApplicationContextAsync<object?>(() =>
+    {
+      var existing = App.DocumentManager.Cast<Document>()
+        .FirstOrDefault(d => string.Equals(d.Name, filePath, StringComparison.OrdinalIgnoreCase)
+          || string.Equals(d.Database.Filename, filePath, StringComparison.OrdinalIgnoreCase));
+      var document = existing ?? App.DocumentManager.Open(filePath, readOnly);
+      App.DocumentManager.MdiActiveDocument = document;
+      return new Dictionary<string, object?>
+      {
+        ["drawingName"] = Path.GetFileName(document.Name),
+        ["filePath"] = filePath,
+        ["readOnly"] = existing is null ? readOnly : document.IsReadOnly,
+        ["alreadyOpen"] = existing is not null,
+      };
+    });
+  }
+
+  // Used by scripts/civil3d.ps1 before closing: a window close prompts «Save changes?» (the plugin
+  // dirties the drawing even right after a save) and the forced kill that followed made Civil 3D
+  // show the drawing-recovery dialog on the next start. Replies first, then quits on a later Idle.
+  public static Task<object?> QuitApplicationAsync(JsonObject? parameters)
+  {
+    var save = PluginRuntime.GetOptionalBool(parameters, "save") ?? false;
+
+    void OnIdle(object? sender, EventArgs e)
+    {
+      App.Idle -= OnIdle;
+      PluginLog.Info("Drawing", $"quitApplication: closing {App.DocumentManager.Count} drawing(s), save={save}.");
+      try
+      {
+        foreach (var document in App.DocumentManager.Cast<Document>().ToList())
+        {
+          if (save && !string.IsNullOrWhiteSpace(document.Database.Filename))
+            document.CloseAndSave(document.Database.Filename);
+          else
+            document.CloseAndDiscard();
+        }
+      }
+      catch (Exception ex)
+      {
+        PluginLog.Warn("Drawing", $"quitApplication could not close every drawing: {ex.Message}");
+      }
+
+      PluginLog.Info("Drawing", "quitApplication: calling Application.Quit().");
+      App.Quit();
+    }
+
+    _ = Task.Run(async () =>
+    {
+      await Task.Delay(500);
+      App.Idle += OnIdle;
+    });
+
+    return Task.FromResult<object?>(new Dictionary<string, object?>
+    {
+      ["quitting"] = true,
+      ["savedDrawings"] = save,
     });
   }
 
@@ -214,7 +298,11 @@ public static class DrawingCommands
         ["pipeNetworks"] = PipeNetworkCommands.CountPipeNetworks(civilDoc),
         ["points"] = civilDoc.CogoPoints.Count,
         ["parcels"] = CountParcels(civilDoc, transaction),
+        ["modelSpaceEntities"] = CountModelSpaceEntities(database, transaction),
       },
+      // Next free handle: grows with every new object (blocks, labels, AutoCAD entities), so the approval
+      // fingerprint (a hash of this response) changes when anything is created, not only Civil 3D objects.
+      ["handSeed"] = database.Handseed.ToString(),
       ["drawingName"] = doc.Name,
       ["projectName"] = null,
       ["units"] = CivilObjectUtils.LinearUnits(database),
@@ -278,6 +366,15 @@ public static class DrawingCommands
     return count;
   }
 
+  private static int CountModelSpaceEntities(Database database, Transaction transaction)
+  {
+    var blockTable = CivilObjectUtils.GetRequiredObject<BlockTable>(transaction, database.BlockTableId, OpenMode.ForRead);
+    var modelSpace = CivilObjectUtils.GetRequiredObject<BlockTableRecord>(transaction, blockTable[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+    var count = 0;
+    foreach (ObjectId _ in modelSpace) count++;
+    return count;
+  }
+
   private static int CountParcels(CivilDocument civilDoc, Transaction transaction)
   {
     var count = 0;
@@ -308,5 +405,34 @@ public static class DrawingCommands
 
     var coordinateSystem = SettingsUnitZone.GetCoordinateSystemByCode(code);
     return (code, coordinateSystem.Category, coordinateSystem.Datum, null);
+  }
+}
+
+// Database.SaveAs writes the file but, unlike the SAVE command, leaves DBMOD set, so drawing info kept reporting
+// unsaved changes. acdbSetDbmod is the ObjectARX call the SAVE command relies on; it lives in acdbNN.dll.
+internal static class NativeDbmod
+{
+  private const string ExportName = "?acdbSetDbmod@@YAHPEAVAcDbDatabase@@H@Z";
+  private static readonly string[] Modules = { "acdb25.dll", "acdb26.dll", "acdb27.dll" };
+
+  [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+  private delegate int SetDbmod(IntPtr database, int value);
+
+  [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+  private static extern IntPtr GetModuleHandle(string moduleName);
+
+  public static bool TryClear(Database database)
+  {
+    // GetModuleHandle, not LoadLibrary: only the acdb already loaded by this acad.exe may be called.
+    foreach (var module in Modules)
+    {
+      var handle = GetModuleHandle(module);
+      if (handle == IntPtr.Zero) continue;
+      if (!System.Runtime.InteropServices.NativeLibrary.TryGetExport(handle, ExportName, out var address)) return false;
+      var setDbmod = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<SetDbmod>(address);
+      setDbmod(database.UnmanagedObject, 0);
+      return Convert.ToInt32(App.GetSystemVariable("DBMOD") ?? 0) == 0;
+    }
+    return false;
   }
 }

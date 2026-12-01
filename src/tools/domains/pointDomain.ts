@@ -21,9 +21,12 @@ const PointSchema = z.object({
   fullDescription: z.string(),
 });
 
+const PointListLimitSchema = z.number().int().positive().max(5000).optional().describe("Max points to return (default 500, max 5000); page with offset and nextOffset.");
+
 const PointListResponseSchema = z.object({
   totalCount: z.number(),
   returnedCount: z.number(),
+  nextOffset: z.number().nullable().optional(),
   points: z.array(PointSchema),
   units: z.string(),
 });
@@ -60,8 +63,8 @@ const canonicalPointInputShape = {
     "transform",
   ]),
   groupName: z.string().optional(),
-  limit: z.number().optional(),
-  offset: z.number().optional(),
+  limit: PointListLimitSchema,
+  offset: z.number().int().nonnegative().optional(),
   pointNumber: z.number().optional(),
   points: z.array(PointCreateSchema).optional(),
   startNumber: z.number().optional(),
@@ -80,17 +83,13 @@ const canonicalPointInputShape = {
   translateZ: z.number().optional(),
   rotateRadians: z.number().optional(),
   scaleFactor: z.number().optional(),
-  easting: z.number().optional(),
-  northing: z.number().optional(),
-  elevation: z.number().optional(),
-  rawDescription: z.string().optional(),
 };
 
 const PointListArgsSchema = z.object({
   action: z.literal("list"),
   groupName: z.string().optional(),
-  limit: z.number().optional(),
-  offset: z.number().optional(),
+  limit: PointListLimitSchema,
+  offset: z.number().int().nonnegative().optional(),
 });
 
 const PointGetArgsSchema = z.object({
@@ -362,6 +361,7 @@ export const POINT_DOMAIN_DEFINITION: DomainToolDefinition = {
         northing: z.number(),
         elevation: z.number().optional(),
         rawDescription: z.string().optional(),
+        startNumber: z.number().optional(),
       },
       supportedActions: ["create"],
       resolveAction: (rawArgs) => ({
@@ -374,6 +374,7 @@ export const POINT_DOMAIN_DEFINITION: DomainToolDefinition = {
             z: rawArgs.elevation ?? 0,
             description: rawArgs.rawDescription,
           }],
+          startNumber: rawArgs.startNumber,
         },
       }),
     },

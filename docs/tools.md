@@ -2272,18 +2272,6 @@ Adds a parabolic vertical curve at a PVI.
 | station       | number               | yes      | PVI station           |
 | length        | number               | yes      | Curve length          |
 
-#### `set_grade`
-
-Sets the grade of a tangent entity.
-
-| Parameter     | Type                 | Required | Description           |
-| ------------- | -------------------- | -------- | --------------------- |
-| action        | `"set_grade"`        | yes      | —                    |
-| alignmentName | string               | yes      | Alignment name        |
-| profileName   | string               | yes      | Profile name          |
-| station       | number               | yes      | Station on tangent    |
-| grade         | number               | yes      | New grade (%)         |
-
 ---
 
 ## Domain Tools — Time of Concentration
@@ -2442,16 +2430,6 @@ Appends a fixed horizontal curve to an alignment.
 | name      | string                | yes      | Alignment name              |
 | radius    | number                | yes      | Curve radius                 |
 | delta     | number                | yes      | Delta angle (degrees)       |
-
-#### `add_spiral`
-
-Appends a spiral (transition curve) to an alignment.
-
-| Parameter | Type                  | Required | Description                |
-| --------- | --------------------- | -------- | -------------------------- |
-| action    | `"add_spiral"`        | yes      | —                           |
-| name      | string                | yes      | Alignment name              |
-| length    | number                | yes      | Spiral length               |
 
 ---
 
@@ -3022,12 +3000,12 @@ Generates parcel report with coordinate and unit settings.
 | 35 | `civil3d_cogo`              | inverse, traverse, curve_solve                                                           | COGO                 |
 | 36 | `civil3d_intersection`      | list, create, get                                                                       | Intersection Design  |
 | 37 | `civil3d_superelevation`    | get, apply, check_design                                                                 | Superelevation       |
-| 38 | `civil3d_profile_edit`      | add_pvi, add_curve, set_grade                                                            | Profile Editing      |
+| 38 | `civil3d_profile_edit`      | add_pvi, add_curve                                                                       | Profile Editing      |
 | 39 | `civil3d_time_of_concentration`| calculate, generate_hydrograph                                                      | Time of Concentration|
 | 40 | `civil3d_stm`              | export, import                                                                          | SSA                  |
 | 41 | `civil3d_catchment`        | list_groups, list, get_properties                                                      | Catchment            |
 | 42 | `civil3d_section_view`     | create, list                                                                            | Section Views        |
-| 43 | `civil3d_alignment_edit`   | add_tangent, add_curve, add_spiral                                                       | Alignment Editing    |
+| 43 | `civil3d_alignment_edit`   | add_tangent, add_curve                                                                  | Alignment Editing    |
 | 44 | `civil3d_corridor_edit`    | add_region, set_target                                                                  | Corridor Editing     |
 | 45 | `civil3d_primitive`        | create_polyline, create_3dpolyline, create_line, create_text, create_mtext                 | Drawing Primitives   |
 | 46 | `civil3d_pressure_network_components`| add_pipe, add_fitting, add_appurtenance, resize_pipe                              | Pressure Network Components|

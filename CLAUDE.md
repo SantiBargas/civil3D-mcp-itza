@@ -63,6 +63,13 @@ contribuya activamente — se trata como que lo mantiene ITZA, cualquier aporte 
 - Registrado en Claude Code con `claude mcp add --scope user --transport stdio civil3d-mcp -- ...`
   (scope `user` = config global, disponible en cualquier sesión de Claude Code, no solo acá).
 
+## Kit de instalación
+
+**Cada kit que sale = versión nueva** (`npm version <x.y.z> --no-git-tag-version` + `npm run version:sync`, después
+`scripts\build-kit.ps1`) **+ entrada en [`proyecto/kit/VERSIONES.md`](proyecto/kit/VERSIONES.md)** (qué trae, probado en,
+a quién se entregó). Nunca rearmar un kit con el mismo número y otro contenido: `build-kit.ps1` frena si ya existe el
+zip de esa versión (`-Forzar` solo para un kit que nunca se entregó).
+
 ## Registro de cambios ITZA
 
 **Todo cambio respecto del upstream se documenta en [`CAMBIOS_ITZA.md`](CAMBIOS_ITZA.md)** (qué,
@@ -87,7 +94,8 @@ fuente de verdad del estado de fixes y bugs abiertos — no duplicarlo acá.
 - **Aprobaciones:** acciones `create`/`edit`/destructivas exigen `civil3d_request_approval` antes;
   su objeto `parameters` **debe incluir `action`** y ser idéntico al de la llamada real.
 - **Log del plugin:** `%LOCALAPPDATA%\Civil3DMcpPlugin\plugin.log`.
-- **Archivos con CRLF** — al editar con scripts, preservar los finales de línea.
+- **Archivos con CRLF** — al editar con scripts, preservar los finales de línea. Ojo: `sed -i` de Git Bash los pasa
+  a LF sin avisar; preferir la herramienta Edit o correr `unix2dos -q <archivo>` después. No hay Python en esta máquina.
 - **API de Civil 3D:** varias operaciones de creación no existen en la API .NET (ej. parcelas) y
   solo están en COM (`obj.AcadObject` + `dynamic`). Antes de asumir que un método existe,
   verificarlo leyendo la metadata de `C_References\AeccDbMgd.dll` (`System.Reflection.Metadata`),
@@ -117,11 +125,19 @@ fuente de verdad del estado de fixes y bugs abiertos — no duplicarlo acá.
 - **Aprobaciones en la práctica:** el token es de un solo uso y queda atado a la huella del dibujo →
   si entre el pedido y la llamada se modificó el dibujo (otra acción), falla con "The active drawing
   changed after approval": pedir un token nuevo justo antes de cada llamada.
+- **Trampas de la API encontradas en vivo (11-25):** `SampleLineGroup.GetSectionSources()` con el grupo abierto en
+  lectura da un error interno fatal (`eNotOpenForWrite`) que tumba Civil 3D → `UpgradeOpen()` antes; asignar
+  `BoundaryType` a un borde `extents` de superficie de corredor lanza (`IsCorridorExtents` → no tocarlo); las estaciones
+  de la API son raw (sin ecuaciones) y `EndingStation` es nominal → rango válido `StartingStation … StartingStation + Length`.
 - **Trampas de tools ya conocidas (10-13):** `drawing undo` no deshace operaciones del plugin; en
   `create_subassembly` pasar siempre `attachPointIndex` para cordones (leer los puntos con
   `assembly get`); `region_add` sin `targetSurface` deja la región nueva sin TN en los taludes;
   modificar un ensamblaje ya usado y hacer `rebuild` no siempre actualiza el corredor → borrar y
   recrear el corredor con `corridor create`. Lista completa en Pendientes de `CAMBIOS_ITZA.md`.
+- **Claude Desktop es más estricto que Claude Code (11-27):** valida los schemas con JSON Schema 2020-12 y descarta
+  la tool entera si hay tuplas de draft-07 → nunca `z.tuple`, usar `XyPointSchema` (`src/tools/xyPoint.ts`); lo
+  vigila `tests/tool_schema_compat.test.ts`. Los cambios que afectan al usuario final se prueban también instalando
+  el `.mcpb` del kit en Desktop y tirándole prompts (tarea 2 de «Retomar acá» en `proyecto/tareas.md`).
 - **HMK CAD Pilot es comercial:** se documenta su comportamiento y se reimplementa; nunca copiar ni
   descompilar sus DLLs.
 

@@ -22,8 +22,9 @@ namespace Civil3DMcpPlugin;
 /// database or as a collection on the CivilDocument. Common property/method
 /// names tried: SheetSets, SheetSetCollection, GetSheetSetIds(), PlanProductionSheetSets.
 ///
-/// PDF publishing uses Autodesk.AutoCAD.PlottingServices (PlotInfo, PlotEngine,
-/// PlotSettings) which is available in all AutoCAD-platform products.
+/// AeccDbMgd 2026 has no sheet-set or sheet creation API (Sheet exposes only its constructor;
+/// ViewFrameGroup/ViewFrame are read-only), so plan/profile sheets are built from layouts in
+/// SheetCommands and PDF publishing lives in LayoutCommands.PublishPdfAsync.
 /// </summary>
 public static class PlanProductionCommands
 {
@@ -159,19 +160,6 @@ public static class PlanProductionCommands
   }
 
   // -------------------------------------------------------------------------
-  // createPlanProfileSheet
-  // -------------------------------------------------------------------------
-
-  public static Task<object?> CreatePlanProfileSheetAsync(JsonObject? parameters)
-  {
-    _ = PluginRuntime.GetRequiredString(parameters, "sheetSetName");
-    _ = PluginRuntime.GetRequiredString(parameters, "alignmentName");
-    throw new JsonRpcDispatchException(
-      "CIVIL3D.API_ERROR",
-      "Civil 3D 2026 does not document a managed plan/profile sheet factory. No sheet, view frame, or placeholder layout was created.");
-  }
-
-  // -------------------------------------------------------------------------
   // updatePlanProfileSheetAlignment
   // -------------------------------------------------------------------------
 
@@ -297,24 +285,6 @@ public static class PlanProductionCommands
   }
 
   // -------------------------------------------------------------------------
-  // publishSheetPdf
-  // -------------------------------------------------------------------------
-
-  public static Task<object?> PublishSheetPdfAsync(JsonObject? parameters)
-  {
-    var layoutNamesNode = parameters?["layoutNames"] as JsonArray;
-    if (layoutNamesNode == null || layoutNamesNode.Count == 0)
-      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Parameter 'layoutNames' must be a non-empty array.");
-
-    _ = FileBoundary.ResolveExportPath(
-      PluginRuntime.GetRequiredString(parameters, "outputPath"),
-      PluginRuntime.GetOptionalBool(parameters, "overwrite") ?? false,
-      ".pdf");
-    throw new JsonRpcDispatchException(
-      "CIVIL3D.API_ERROR",
-      "PDF publishing requires a complete AutoCAD PlotEngine transaction and completion verification. The previous asynchronous PUBLISH fallback could report success before output existed, so no publish was started.");
-  }
-
   // -------------------------------------------------------------------------
   // exportSheetSet
   // -------------------------------------------------------------------------
@@ -585,45 +555,6 @@ public static class PlanProductionCommands
     var viewRecord = (ViewTableRecord)transaction.GetObject(viewTable[viewName], OpenMode.ForRead);
     viewport.ViewCenter = new Point2d(viewRecord.CenterPoint.X, viewRecord.CenterPoint.Y);
     viewport.ViewHeight = viewRecord.Height;
-  }
-
-  private static string BuildDsdContent(
-    Autodesk.AutoCAD.DatabaseServices.Database database,
-    Transaction transaction,
-    IList<string> layoutNames,
-    string outputPath,
-    string? plotStyleTable)
-  {
-    var sb = new System.Text.StringBuilder();
-    sb.AppendLine("[DWF6Sheet:]");
-
-    int i = 1;
-    foreach (var layoutName in layoutNames)
-    {
-      try
-      {
-        var layout = FindLayoutByName(database, transaction, layoutName);
-        sb.AppendLine($"[DWF6Sheet:{layoutName}]");
-        sb.AppendLine($"DWG={database.Filename}");
-        sb.AppendLine($"Layout={layoutName}");
-        sb.AppendLine($"Setup=");
-        sb.AppendLine($"OriginalSheetPath={database.Filename}");
-        sb.AppendLine($"SheetRecordHandle={layout.Handle}");
-        sb.AppendLine($"PlotDevice=DWG To PDF.pc3");
-        if (!string.IsNullOrWhiteSpace(plotStyleTable))
-          sb.AppendLine($"PlotStyleTable={plotStyleTable}");
-        sb.AppendLine($"PlotToFile=1");
-        sb.AppendLine($"OutputFile={outputPath}");
-        i++;
-      }
-      catch (Exception ex) { PluginLog.Swallow("PlanProduction", "build DSD layout entry", ex); }
-    }
-
-    sb.AppendLine("[Target]");
-    sb.AppendLine("Type=6");
-    sb.AppendLine($"DWF={outputPath}");
-
-    return sb.ToString();
   }
 
   // -------------------------------------------------------------------------

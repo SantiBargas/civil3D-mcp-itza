@@ -10,6 +10,9 @@ namespace Civil3DMcpPlugin;
 
 public static partial class SurfaceCommands
 {
+  // Keeps sample_elevations responses small enough for the MCP client.
+  private const int MaxSampleCount = 5000;
+
   public static Task<object?> ListSurfacesAsync()
   {
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
@@ -70,8 +73,6 @@ public static partial class SurfaceCommands
         },
         ["units"] = CivilObjectUtils.LinearUnits(database),
         ["isReference"] = surface.IsReferenceObject,
-        ["dependentAlignments"] = new List<string>(),
-        ["dependentCorridors"] = new List<string>(),
       };
     });
   }
@@ -113,6 +114,22 @@ public static partial class SurfaceCommands
     var vertices = pointsNode.OfType<JsonObject>()
       .Select(point => (X: point["x"]!.GetValue<double>(), Y: point["y"]!.GetValue<double>()))
       .ToList();
+    if (stepDistance is double requestedStep)
+    {
+      var totalLength = 0d;
+      for (var i = 1; i < vertices.Count; i++)
+      {
+        totalLength += Math.Sqrt(Math.Pow(vertices[i].X - vertices[i - 1].X, 2) + Math.Pow(vertices[i].Y - vertices[i - 1].Y, 2));
+      }
+      var estimated = totalLength / requestedStep + vertices.Count;
+      if (estimated > MaxSampleCount)
+      {
+        var minimumStep = totalLength / Math.Max(1, MaxSampleCount - vertices.Count);
+        throw new JsonRpcDispatchException(
+          "CIVIL3D.INVALID_INPUT",
+          $"stepDistance={ResponseShapes.FormatNumber(requestedStep)} over {ResponseShapes.FormatNumber(totalLength)} would sample about {estimated:F0} points (limit {MaxSampleCount}). Use stepDistance >= {ResponseShapes.FormatNumber(Math.Ceiling(minimumStep * 1000) / 1000)}.");
+      }
+    }
     var stations = new List<(double X, double Y, double Station)>();
     var station = 0d;
     for (var i = 0; i < vertices.Count; i++)
@@ -203,6 +220,7 @@ public static partial class SurfaceCommands
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
+      EnsureSurfaceNameAvailable(civilDoc, transaction, name);
       var styleId = LookupUtils.GetSurfaceStyleId(civilDoc, transaction, PluginRuntime.GetOptionalString(parameters, "style"));
       var surfaceId = CreateTinSurface(name, styleId);
       var surface = CivilObjectUtils.GetRequiredObject<CivilSurface>(transaction, surfaceId, OpenMode.ForWrite);
@@ -228,7 +246,7 @@ public static partial class SurfaceCommands
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name, allowReference: true);
       surface.Erase();
       return new Dictionary<string, object?>
       {
@@ -246,7 +264,7 @@ public static partial class SurfaceCommands
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
       if (surface is not TinSurface tinSurface)
       {
         throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Adding TIN vertices is not supported for surface type '{surface.GetType().Name}'.");
@@ -269,37 +287,71 @@ public static partial class SurfaceCommands
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     var description = PluginRuntime.GetOptionalString(parameters, "description");
-    var breaklineType = PluginRuntime.GetOptionalString(parameters, "breaklineType") ?? "standard";
-    if (!string.Equals(breaklineType, "standard", StringComparison.OrdinalIgnoreCase))
+    var breaklineType = (PluginRuntime.GetOptionalString(parameters, "breaklineType") ?? "standard").Trim().ToLowerInvariant();
+    if (breaklineType is not ("standard" or "proximity" or "non_destructive"))
     {
       throw new JsonRpcDispatchException(
         "CIVIL3D.INVALID_INPUT",
-        $"Breakline type '{breaklineType}' is not supported by this endpoint. No surface was modified; use breaklineType='standard'.");
+        $"Breakline type '{breaklineType}' is not supported. Use 'standard', 'proximity' or 'non_destructive' (wall breaklines are not exposed).");
     }
-    var points = ParseRequiredPoint3dArray(parameters, "points", "addSurfaceBreakline requires at least two points.");
-    if (points.Count < 2)
+
+    var midOrdinate = PluginRuntime.GetOptionalDouble(parameters, "midOrdinateDistance") ?? 1.0;
+    var handles = ParseOptionalHandles(parameters, "entityHandles");
+    var points = handles == null
+      ? ParseRequiredPoint3dArray(parameters, "points", "addSurfaceBreakline requires 'points' (at least two) or 'entityHandles'.")
+      : null;
+    if (points != null && points.Count < 2)
     {
       throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "addSurfaceBreakline requires at least two points.");
     }
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
       if (surface is not TinSurface tinSurface)
       {
-        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Adding standard breaklines is not supported for surface type '{surface.GetType().Name}'.");
+        throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Breaklines can only be added to TIN surfaces, not '{surface.GetType().Name}'.");
       }
-      tinSurface.BreaklinesDefinition.AddStandardBreaklines(points, 1.0, 0.0, 0.0, 0.0);
 
-      SetSurfaceDescription(surface, description);
+      var entityIds = handles == null ? null : ResolveEntityIds(database, transaction, handles);
+      var definition = tinSurface.BreaklinesDefinition;
+      SurfaceOperationAddBreakline operation;
+      if (entityIds == null)
+      {
+        operation = breaklineType switch
+        {
+          "standard" => definition.AddStandardBreaklines(points!, midOrdinate, 0.0, 0.0, 0.0),
+          "proximity" => definition.AddProximityBreaklines(points!, midOrdinate),
+          _ => definition.AddNonDestructiveBreaklines(points!, midOrdinate),
+        };
+      }
+      else
+      {
+        operation = breaklineType switch
+        {
+          "standard" => definition.AddStandardBreaklines(entityIds, midOrdinate, 0.0, 0.0, 0.0),
+          "proximity" => definition.AddProximityBreaklines(entityIds, midOrdinate),
+          _ => definition.AddNonDestructiveBreaklines(entityIds, midOrdinate),
+        };
+      }
+
+      if (!string.IsNullOrWhiteSpace(description))
+      {
+        operation.Description = description;
+      }
+
       RebuildSurfaceIfAvailable(surface);
 
       return new Dictionary<string, object?>
       {
         ["surfaceName"] = surface.Name,
         ["breaklineType"] = breaklineType,
-        ["vertexCount"] = points.Count,
-        ["description"] = surface.Description,
+        ["source"] = entityIds == null ? "points" : "entities",
+        ["vertexCount"] = points?.Count,
+        ["entityCount"] = entityIds?.Count,
+        ["breaklinesAdded"] = operation.Count,
+        ["description"] = operation.Description,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
       };
     });
   }
@@ -308,16 +360,31 @@ public static partial class SurfaceCommands
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     var boundaryType = PluginRuntime.GetOptionalString(parameters, "boundaryType") ?? "outer";
-    var points = ParseRequiredPoint2dArray(parameters, "points", "addSurfaceBoundary requires at least three points.");
-    if (points.Count < 3)
+    var boundaryName = PluginRuntime.GetOptionalString(parameters, "boundaryName");
+    var nonDestructive = PluginRuntime.GetOptionalBool(parameters, "nonDestructive") ?? true;
+    var midOrdinate = PluginRuntime.GetOptionalDouble(parameters, "midOrdinateDistance") ?? 1.0;
+    var handles = ParseOptionalHandles(parameters, "entityHandles");
+    var points = handles == null
+      ? ParseRequiredPoint2dArray(parameters, "points", "addSurfaceBoundary requires 'points' (at least three) or 'entityHandles'.")
+      : null;
+    if (points != null && points.Count < 3)
     {
       throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "addSurfaceBoundary requires at least three points.");
     }
 
+    var resolvedType = ResolveBoundaryType(boundaryType);
+
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
-      surface.BoundariesDefinition.AddBoundaries(points, 1.0, ResolveBoundaryType(boundaryType), true);
+      var surface = FindSurfaceForWrite(civilDoc, transaction, name);
+      var entityIds = handles == null ? null : ResolveEntityIds(database, transaction, handles);
+      var operation = entityIds == null
+        ? surface.BoundariesDefinition.AddBoundaries(points!, midOrdinate, resolvedType, nonDestructive)
+        : surface.BoundariesDefinition.AddBoundaries(entityIds, midOrdinate, resolvedType, nonDestructive);
+      if (!string.IsNullOrWhiteSpace(boundaryName))
+      {
+        operation.Name = boundaryName;
+      }
 
       RebuildSurfaceIfAvailable(surface);
 
@@ -325,7 +392,13 @@ public static partial class SurfaceCommands
       {
         ["surfaceName"] = surface.Name,
         ["boundaryType"] = boundaryType,
-        ["vertexCount"] = points.Count,
+        ["boundaryName"] = operation.Name,
+        ["boundaryIndex"] = surface.BoundariesDefinition.Count - 1,
+        ["source"] = entityIds == null ? "points" : "entities",
+        ["vertexCount"] = points?.Count,
+        ["entityCount"] = entityIds?.Count,
+        ["nonDestructive"] = nonDestructive,
+        ["numberOfTriangles"] = GetTriangleCount(surface),
       };
     });
   }
@@ -335,11 +408,48 @@ public static partial class SurfaceCommands
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     var minorInterval = PluginRuntime.GetRequiredDouble(parameters, "minorInterval");
     var majorInterval = PluginRuntime.GetRequiredDouble(parameters, "majorInterval");
+    var layer = PluginRuntime.GetOptionalString(parameters, "layer");
+    var majorLayer = PluginRuntime.GetOptionalString(parameters, "majorLayer");
+    var includeHandles = PluginRuntime.GetOptionalBool(parameters, "includeHandles") ?? false;
+    ValidateContourIntervals(minorInterval, majorInterval);
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
       var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForRead);
-      var extracted = ExtractContourEntities(surface, minorInterval, majorInterval);
+      // One extraction at the minor interval already contains the major elevations; a second
+      // extraction at the major interval would duplicate every major contour.
+      var extracted = ExtractContourEntities(surface, minorInterval);
+      var majorCount = 0;
+      double? minElevation = null;
+      double? maxElevation = null;
+      var handles = new List<string>();
+      foreach (var objectId in extracted)
+      {
+        var entity = CivilObjectUtils.GetRequiredObject<Autodesk.AutoCAD.DatabaseServices.Entity>(transaction, objectId, OpenMode.ForWrite);
+        double? elevation = entity is Curve curve ? curve.StartPoint.Z : null;
+        var isMajor = elevation is double z && IsMultipleOf(z, majorInterval);
+        if (isMajor)
+        {
+          majorCount++;
+        }
+
+        if (elevation is double value)
+        {
+          minElevation = minElevation is double currentMin ? Math.Min(currentMin, value) : value;
+          maxElevation = maxElevation is double currentMax ? Math.Max(currentMax, value) : value;
+        }
+
+        var targetLayer = isMajor && !string.IsNullOrWhiteSpace(majorLayer) ? majorLayer : layer;
+        if (!string.IsNullOrWhiteSpace(targetLayer))
+        {
+          CivilObjectUtils.TrySetLayer(entity, targetLayer, database, transaction);
+        }
+
+        if (includeHandles)
+        {
+          handles.Add(CivilObjectUtils.GetHandle(entity));
+        }
+      }
 
       return new Dictionary<string, object?>
       {
@@ -347,9 +457,13 @@ public static partial class SurfaceCommands
         ["minorInterval"] = minorInterval,
         ["majorInterval"] = majorInterval,
         ["contourCount"] = extracted.Count,
-        ["handles"] = extracted
-          .Select(objectId => CivilObjectUtils.GetHandle(CivilObjectUtils.GetRequiredObject<Autodesk.AutoCAD.DatabaseServices.Entity>(transaction, objectId, OpenMode.ForRead)))
-          .ToList(),
+        ["majorContourCount"] = majorCount,
+        ["minorContourCount"] = extracted.Count - majorCount,
+        ["minimumElevation"] = minElevation,
+        ["maximumElevation"] = maxElevation,
+        ["layer"] = layer,
+        ["majorLayer"] = majorLayer ?? layer,
+        ["handles"] = includeHandles ? handles : null,
       };
     });
   }
@@ -361,8 +475,8 @@ public static partial class SurfaceCommands
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var baseSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, baseSurfaceName, OpenMode.ForRead);
-      var comparisonSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, comparisonSurfaceName, OpenMode.ForRead);
+      var baseSurface = FindVolumeInputSurface(civilDoc, transaction, baseSurfaceName);
+      var comparisonSurface = FindVolumeInputSurface(civilDoc, transaction, comparisonSurfaceName);
       var volumeProperties = GetVolumeProperties(civilDoc, transaction, baseSurface, comparisonSurface);
 
       return new Dictionary<string, object?>
@@ -388,12 +502,19 @@ public static partial class SurfaceCommands
     var baseSurfaceName = PluginRuntime.GetRequiredString(parameters, "baseSurface");
     var comparisonSurfaceName = PluginRuntime.GetRequiredString(parameters, "comparisonSurface");
     var method = PluginRuntime.GetOptionalString(parameters, "method") ?? "tin_volume";
+    if (!string.Equals(method, "tin_volume", StringComparison.OrdinalIgnoreCase))
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Volume method '{method}' is not implemented; only 'tin_volume' is.");
+    }
+
+    var cutFactor = ParseOptionalPositive(parameters, "cutFactor");
+    var fillFactor = ParseOptionalPositive(parameters, "fillFactor");
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var baseSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, baseSurfaceName, OpenMode.ForRead);
-      var comparisonSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, comparisonSurfaceName, OpenMode.ForRead);
-      var volumeProperties = GetVolumeProperties(civilDoc, transaction, baseSurface, comparisonSurface);
+      var baseSurface = FindVolumeInputSurface(civilDoc, transaction, baseSurfaceName);
+      var comparisonSurface = FindVolumeInputSurface(civilDoc, transaction, comparisonSurfaceName);
+      var volumeProperties = GetVolumeProperties(civilDoc, transaction, baseSurface, comparisonSurface, cutFactor, fillFactor);
       var units = CivilObjectUtils.LinearUnits(database);
 
       return new Dictionary<string, object?>
@@ -405,7 +526,12 @@ public static partial class SurfaceCommands
         ["netVolume"] = volumeProperties.UnadjustedNetVolume,
         ["cutArea"] = null,
         ["fillArea"] = null,
-        ["method"] = method,
+        ["method"] = "tin_volume",
+        ["cutFactor"] = volumeProperties.CutFactor,
+        ["fillFactor"] = volumeProperties.FillFactor,
+        ["adjustedCutVolume"] = volumeProperties.AdjustedCutVolume,
+        ["adjustedFillVolume"] = volumeProperties.AdjustedFillVolume,
+        ["adjustedNetVolume"] = volumeProperties.AdjustedNetVolume,
         ["units"] = new Dictionary<string, object?>
         {
           ["volume"] = $"{units}^3",
@@ -423,8 +549,8 @@ public static partial class SurfaceCommands
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var baseSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, baseSurfaceName, OpenMode.ForRead);
-      var comparisonSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, comparisonSurfaceName, OpenMode.ForRead);
+      var baseSurface = FindVolumeInputSurface(civilDoc, transaction, baseSurfaceName);
+      var comparisonSurface = FindVolumeInputSurface(civilDoc, transaction, comparisonSurfaceName);
       var volumeProperties = GetVolumeProperties(civilDoc, transaction, baseSurface, comparisonSurface);
       var units = CivilObjectUtils.LinearUnits(database);
 
@@ -492,70 +618,37 @@ public static partial class SurfaceCommands
       throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "calculateSurfaceVolumeByRegion requires at least 3 boundary points.");
     }
 
+    var polygon = new Point3dCollection();
+    foreach (Point2d point in boundary)
+    {
+      polygon.Add(new Point3d(point.X, point.Y, 0.0));
+    }
+
+    if (!boundary[0].IsEqualTo(boundary[boundary.Count - 1]))
+    {
+      polygon.Add(new Point3d(boundary[0].X, boundary[0].Y, 0.0));
+    }
+
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var baseSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, baseSurfaceName, OpenMode.ForRead);
-      var comparisonSurface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, comparisonSurfaceName, OpenMode.ForRead);
+      var baseSurface = FindVolumeInputSurface(civilDoc, transaction, baseSurfaceName);
+      var comparisonSurface = FindVolumeInputSurface(civilDoc, transaction, comparisonSurfaceName);
       var units = CivilObjectUtils.LinearUnits(database);
-
-      // Sample elevations on a grid within the boundary and compute volume manually
-      var minX = boundary.OfType<Point2d>().Min(p => p.X);
-      var maxX = boundary.OfType<Point2d>().Max(p => p.X);
-      var minY = boundary.OfType<Point2d>().Min(p => p.Y);
-      var maxY = boundary.OfType<Point2d>().Max(p => p.Y);
-      var gridSpacing = Math.Max((maxX - minX), (maxY - minY)) / 50.0;
-      if (gridSpacing < 0.01) gridSpacing = 0.01;
-
-      double cutVolume = 0;
-      double fillVolume = 0;
-      double cutArea = 0;
-      double fillArea = 0;
-      var cellArea = gridSpacing * gridSpacing;
-
-      for (var x = minX + gridSpacing / 2; x < maxX; x += gridSpacing)
-      {
-        for (var y = minY + gridSpacing / 2; y < maxY; y += gridSpacing)
-        {
-          if (!IsPointInPolygon(x, y, boundary))
-          {
-            continue;
-          }
-
-          double baseZ;
-          double compZ;
-          try
-          {
-            baseZ = InvokeSurfaceElevation(baseSurface, x, y);
-            compZ = InvokeSurfaceElevation(comparisonSurface, x, y);
-          }
-          catch
-          {
-            continue;
-          }
-
-          var diff = compZ - baseZ;
-          if (diff > 0)
-          {
-            fillVolume += diff * cellArea;
-            fillArea += cellArea;
-          }
-          else if (diff < 0)
-          {
-            cutVolume += Math.Abs(diff) * cellArea;
-            cutArea += cellArea;
-          }
-        }
-      }
+      // Exact TIN-volume result clipped to the polygon, computed by Civil 3D on a temporary volume
+      // surface (discarded with the read transaction).
+      var volumeSurface = CreateTemporaryTinVolumeSurface(transaction, baseSurface, comparisonSurface);
+      var bounded = volumeSurface.GetBoundedVolumes(polygon);
 
       return new Dictionary<string, object?>
       {
         ["baseSurface"] = baseSurfaceName,
         ["comparisonSurface"] = comparisonSurfaceName,
-        ["cutVolume"] = cutVolume,
-        ["fillVolume"] = fillVolume,
-        ["netVolume"] = fillVolume - cutVolume,
-        ["cutArea"] = cutArea,
-        ["fillArea"] = fillArea,
+        ["cutVolume"] = bounded.Cut,
+        ["fillVolume"] = bounded.Fill,
+        ["netVolume"] = bounded.Net,
+        ["cutArea"] = null,
+        ["fillArea"] = null,
+        ["method"] = "tin_volume_bounded",
         ["regionBoundaryPointCount"] = boundary.Count,
         ["units"] = new Dictionary<string, object?>
         {
@@ -569,9 +662,6 @@ public static partial class SurfaceCommands
   public static Task<object?> AnalyzeSurfaceSlopeAsync(JsonObject? parameters)
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
-    var requestedRanges = (PluginRuntime.GetParameter(parameters, "numRanges") as JsonNode)?.GetValue<int>();
-    var numRanges = requestedRanges is > 0 ? requestedRanges.Value : 5;
-    var rangesNode = PluginRuntime.GetParameter(parameters, "ranges") as JsonArray;
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
@@ -597,8 +687,6 @@ public static partial class SurfaceCommands
         ["surfaceName"] = name,
         ["analysisType"] = "slope",
         ["numRanges"] = slopeBands.Count,
-        ["requestedRanges"] = requestedRanges,
-        ["requestedCustomRanges"] = rangesNode?.Count,
         ["slopeBands"] = slopeBands,
         ["units"] = new Dictionary<string, object?>
         {
@@ -612,8 +700,6 @@ public static partial class SurfaceCommands
   public static Task<object?> AnalyzeSurfaceElevationAsync(JsonObject? parameters)
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
-    var numRanges = (int?)((PluginRuntime.GetParameter(parameters, "numRanges") as JsonNode)?.GetValue<int>()) ?? 5;
-    var rangesNode = PluginRuntime.GetParameter(parameters, "ranges") as JsonArray;
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
@@ -641,8 +727,6 @@ public static partial class SurfaceCommands
         ["surfaceName"] = name,
         ["analysisType"] = "elevation",
         ["numRanges"] = elevBands.Count,
-        ["requestedRanges"] = numRanges,
-        ["requestedCustomRanges"] = rangesNode?.Count,
         ["overallMin"] = generalProperties.MinimumElevation,
         ["overallMax"] = generalProperties.MaximumElevation,
         ["elevationBands"] = elevBands,
@@ -658,7 +742,6 @@ public static partial class SurfaceCommands
   public static Task<object?> AnalyzeSurfaceDirectionsAsync(JsonObject? parameters)
   {
     var name = PluginRuntime.GetRequiredString(parameters, "name");
-    var requestedRanges = (int?)((PluginRuntime.GetParameter(parameters, "numRanges") as JsonNode)?.GetValue<int>());
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
@@ -684,7 +767,6 @@ public static partial class SurfaceCommands
         ["surfaceName"] = name,
         ["analysisType"] = "directions",
         ["numSectors"] = directionBands.Count,
-        ["requestedSectors"] = requestedRanges,
         ["directionBands"] = directionBands,
         ["units"] = new Dictionary<string, object?>
         {
@@ -717,19 +799,30 @@ public static partial class SurfaceCommands
     var name = PluginRuntime.GetRequiredString(parameters, "name");
     var minorInterval = PluginRuntime.GetRequiredDouble(parameters, "minorInterval");
     var majorInterval = PluginRuntime.GetRequiredDouble(parameters, "majorInterval");
+    ValidateContourIntervals(minorInterval, majorInterval);
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
-      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForWrite);
+      var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForRead);
 
       var styleId = surface.StyleId;
       var style = CivilObjectUtils.GetRequiredObject<SurfaceStyle>(transaction, styleId, OpenMode.ForWrite);
       style.ContourStyle.MinorContourInterval = minorInterval;
       style.ContourStyle.MajorContourInterval = majorInterval;
 
+      // The interval lives on the shared style, so every surface using it changes too.
+      var affectedSurfaces = civilDoc.GetSurfaceIds()
+        .Cast<ObjectId>()
+        .Select(id => CivilObjectUtils.GetRequiredObject<CivilSurface>(transaction, id, OpenMode.ForRead))
+        .Where(other => other.StyleId == styleId)
+        .Select(other => other.Name)
+        .ToList();
+
       return new Dictionary<string, object?>
       {
-        ["surfaceName"] = name,
+        ["surfaceName"] = surface.Name,
+        ["style"] = CivilObjectUtils.GetName(style),
+        ["affectedSurfaces"] = affectedSurfaces,
         ["minorInterval"] = minorInterval,
         ["majorInterval"] = majorInterval,
         ["applied"] = true,
@@ -794,18 +887,41 @@ public static partial class SurfaceCommands
         var minY = extents.Value.MinPoint.Y;
         var maxY = extents.Value.MaxPoint.Y;
 
-        var boundaryNode = PluginRuntime.GetParameter(parameters, "boundary") as JsonArray;
-        var boundaryPoints = boundaryNode != null
-          ? boundaryNode.OfType<JsonObject>()
-            .Select(p => new Point2d(p["x"]!.GetValue<double>(), p["y"]!.GetValue<double>()))
-            .ToList()
-          : (List<Point2d>?)null;
+        if (gridSpacing <= 0)
+        {
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "gridSpacing must be positive.");
+        }
+
+        var boundaryPoints = PluginRuntime.GetParameter(parameters, "boundary") is JsonArray
+          ? ParseRequiredPoint2dArray(parameters, "boundary", "boundary needs at least 3 points.")
+          : null;
+        if (boundaryPoints is { Count: < 3 })
+        {
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "boundary needs at least 3 points.");
+        }
+
+        if (boundaryPoints != null)
+        {
+          minX = Math.Max(minX, boundaryPoints.Cast<Point2d>().Min(p => p.X));
+          maxX = Math.Min(maxX, boundaryPoints.Cast<Point2d>().Max(p => p.X));
+          minY = Math.Max(minY, boundaryPoints.Cast<Point2d>().Min(p => p.Y));
+          maxY = Math.Min(maxY, boundaryPoints.Cast<Point2d>().Max(p => p.Y));
+        }
+
+        var columns = Math.Floor((maxX - minX) / gridSpacing) + 1;
+        var rows = Math.Floor((maxY - minY) / gridSpacing) + 1;
+        if (columns * rows > MaxSampleCount)
+        {
+          throw new JsonRpcDispatchException(
+            "CIVIL3D.INVALID_INPUT",
+            $"gridSpacing={gridSpacing} would sample about {columns * rows:F0} points (limit {MaxSampleCount}). Increase gridSpacing or pass a smaller boundary.");
+        }
 
         for (var x = minX; x <= maxX; x += gridSpacing)
         {
           for (var y = minY; y <= maxY; y += gridSpacing)
           {
-            if (boundaryPoints != null && !IsPointInPolygon(x, y, new Point2dCollection(boundaryPoints.ToArray())))
+            if (boundaryPoints != null && !IsPointInPolygon(x, y, boundaryPoints))
             {
               continue;
             }
@@ -834,18 +950,24 @@ public static partial class SurfaceCommands
         var pointsNode = PluginRuntime.GetParameter(parameters, "points") as JsonArray
           ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "sampleSurfaceElevations with method=points requires 'points' array.");
 
+        if (pointsNode.Count > MaxSampleCount)
+        {
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"At most {MaxSampleCount} points per call.");
+        }
+
+        // Points outside the surface keep their slot with elevation=null so indexes still match the input.
         foreach (var pointNode in pointsNode.OfType<JsonObject>())
         {
           var x = pointNode["x"]!.GetValue<double>();
           var y = pointNode["y"]!.GetValue<double>();
-          double elevation;
+          double? elevation;
           try
           {
             elevation = InvokeSurfaceElevation(surface, x, y);
           }
           catch
           {
-            continue;
+            elevation = null;
           }
 
           samples.Add(new Dictionary<string, object?>
@@ -864,6 +986,10 @@ public static partial class SurfaceCommands
           ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "sampleSurfaceElevations with method=transect requires 'endPoint'.");
         var numSamples = (int?)((PluginRuntime.GetParameter(parameters, "numSamples") as JsonNode)?.GetValue<int>()) ?? 50;
         if (numSamples < 2) numSamples = 2;
+        if (numSamples > MaxSampleCount)
+        {
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"numSamples must be at most {MaxSampleCount}.");
+        }
 
         var x0 = startNode["x"]!.GetValue<double>();
         var y0 = startNode["y"]!.GetValue<double>();
@@ -924,18 +1050,10 @@ public static partial class SurfaceCommands
     var style = PluginRuntime.GetOptionalString(parameters, "style");
     var layer = PluginRuntime.GetOptionalString(parameters, "layer");
     var description = PluginRuntime.GetOptionalString(parameters, "description");
-    var coordinateSystem = PluginRuntime.GetOptionalString(parameters, "coordinateSystem");
-
-    if (!string.IsNullOrWhiteSpace(coordinateSystem))
-    {
-      throw new JsonRpcDispatchException(
-        "CIVIL3D.API_ERROR",
-        "createSurfaceFromDem cannot assign a coordinate system through SurfaceDefinitionDEMFiles.AddDEMFile. " +
-        "Assign the drawing coordinate system explicitly before importing the DEM.");
-    }
 
     return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
     {
+      EnsureSurfaceNameAvailable(civilDoc, transaction, name);
       var styleId = LookupUtils.GetSurfaceStyleId(civilDoc, transaction, style);
 
       var surfaceId = CreateTinSurface(name, styleId);
@@ -959,12 +1077,41 @@ public static partial class SurfaceCommands
         ["handle"] = CivilObjectUtils.GetHandle(surface),
         ["filePath"] = filePath,
         ["created"] = true,
-        ["coordinateSystem"] = null,
       };
     });
   }
 
   // ─── Private helpers for new methods ────────────────────────────────────
+
+  private static Func<double, double, bool> BuildPolygonClip(Point2dCollection polygon)
+  {
+    var xs = new double[polygon.Count];
+    var ys = new double[polygon.Count];
+    for (var i = 0; i < polygon.Count; i++)
+    {
+      xs[i] = polygon[i].X;
+      ys[i] = polygon[i].Y;
+    }
+
+    var minX = xs.Min();
+    var maxX = xs.Max();
+    var minY = ys.Min();
+    var maxY = ys.Max();
+    return (x, y) =>
+    {
+      if (x < minX || x > maxX || y < minY || y > maxY) return false;
+      var inside = false;
+      for (int i = 0, j = xs.Length - 1; i < xs.Length; j = i++)
+      {
+        if ((ys[i] > y) != (ys[j] > y) && x < (xs[j] - xs[i]) * (y - ys[i]) / (ys[j] - ys[i]) + xs[i])
+        {
+          inside = !inside;
+        }
+      }
+
+      return inside;
+    };
+  }
 
   private static bool IsPointInPolygon(double x, double y, Point2dCollection polygon)
   {
@@ -990,6 +1137,7 @@ public static partial class SurfaceCommands
     return surface switch
     {
       TinVolumeSurface => "TINVolume",
+      GridVolumeSurface => "GridVolume",
       GridSurface => "Grid",
       _ => "TIN",
     };
@@ -1016,8 +1164,12 @@ public static partial class SurfaceCommands
     _ => null,
   };
 
-  private static int? GetTriangleCount(CivilSurface surface) =>
-    surface is TinSurface tinSurface ? tinSurface.GetTinProperties().NumberOfTriangles : null;
+  private static int? GetTriangleCount(CivilSurface surface) => surface switch
+  {
+    TinSurface tinSurface => tinSurface.GetTinProperties().NumberOfTriangles,
+    TinVolumeSurface volumeSurface => volumeSurface.GetTinProperties().NumberOfTriangles,
+    _ => null,
+  };
 
   private static ObjectId CreateTinSurface(string name, ObjectId styleId) => TinSurface.Create(name, styleId);
 
@@ -1131,42 +1283,179 @@ public static partial class SurfaceCommands
     surface.Rebuild();
   }
 
-  private static List<ObjectId> ExtractContourEntities(CivilSurface surface, double minorInterval, double majorInterval)
+  private static List<ObjectId> ExtractContourEntities(CivilSurface surface, double interval)
+  {
+    // ExtractContours(interval) starts at the surface minimum (96.41, 96.66…: seen live 11-25), so no
+    // contour lands on a round/major elevation. Anchor the range to multiples of the interval instead.
+    var properties = surface.GetGeneralProperties();
+    var low = Math.Ceiling(properties.MinimumElevation / interval - 1e-9) * interval;
+    var high = Math.Floor(properties.MaximumElevation / interval + 1e-9) * interval;
+    if (high < low)
+      return new List<ObjectId>();
+    var contours = surface switch
+    {
+      TinSurface tinSurface => tinSurface.ExtractContours(low, high, interval),
+      GridSurface gridSurface => gridSurface.ExtractContours(low, high, interval),
+      _ => throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Contour extraction is not supported for surface type '{surface.GetType().Name}'."),
+    };
+    return contours.Cast<ObjectId>().ToList();
+  }
+
+  // Callers run inside ReadAsync, whose transaction is never committed: the temporary volume
+  // surface is discarded with it.
+  private static VolumeSurfaceProperties GetVolumeProperties(
+    Autodesk.Civil.ApplicationServices.CivilDocument civilDoc,
+    Transaction transaction,
+    CivilSurface baseSurface,
+    CivilSurface comparisonSurface,
+    double? cutFactor = null,
+    double? fillFactor = null)
+  {
+    var volumeSurface = CreateTemporaryTinVolumeSurface(transaction, baseSurface, comparisonSurface);
+    if (cutFactor.HasValue || fillFactor.HasValue)
+    {
+      volumeSurface.UpgradeOpen();
+      if (cutFactor is double cutValue) volumeSurface.CutFactor = cutValue;
+      if (fillFactor is double fillValue) volumeSurface.FillFactor = fillValue;
+      volumeSurface.Rebuild();
+    }
+
+    return volumeSurface.GetVolumeProperties();
+  }
+
+  private static TinVolumeSurface CreateTemporaryTinVolumeSurface(Transaction transaction, CivilSurface baseSurface, CivilSurface comparisonSurface)
+  {
+    var name = $"mcp_tmp_volume_{Guid.NewGuid():N}";
+    var surfaceId = TinVolumeSurface.Create(name, baseSurface.ObjectId, comparisonSurface.ObjectId);
+    return CivilObjectUtils.GetRequiredObject<TinVolumeSurface>(transaction, surfaceId, OpenMode.ForRead);
+  }
+
+  private static double? ParseOptionalPositive(JsonObject? parameters, string name)
+  {
+    var value = PluginRuntime.GetOptionalDouble(parameters, name);
+    if (value is <= 0)
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"'{name}' must be greater than zero.");
+    }
+
+    return value;
+  }
+
+  private static void ValidateContourIntervals(double minorInterval, double majorInterval)
   {
     if (minorInterval <= 0 || majorInterval <= 0)
     {
       throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Contour intervals must be greater than zero.");
     }
-    var minorContours = surface switch
+
+    if (majorInterval < minorInterval || !IsMultipleOf(majorInterval, minorInterval))
     {
-      TinSurface tinSurface => tinSurface.ExtractContours(minorInterval),
-      GridSurface gridSurface => gridSurface.ExtractContours(minorInterval),
-      _ => throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Contour extraction is not supported for surface type '{surface.GetType().Name}'."),
-    };
-    var extracted = minorContours.Cast<ObjectId>().ToList();
-    if (Math.Abs(majorInterval - minorInterval) > 1.0e-9)
-    {
-      var majorContours = surface switch
-      {
-        TinSurface tinSurface => tinSurface.ExtractContours(majorInterval),
-        GridSurface gridSurface => gridSurface.ExtractContours(majorInterval),
-        _ => throw new JsonRpcDispatchException("CIVIL3D.API_ERROR", $"Contour extraction is not supported for surface type '{surface.GetType().Name}'."),
-      };
-      extracted.AddRange(majorContours.Cast<ObjectId>());
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "majorInterval must be >= minorInterval and a whole multiple of it.");
     }
-    return extracted;
   }
 
-  private static VolumeSurfaceProperties GetVolumeProperties(Autodesk.Civil.ApplicationServices.CivilDocument civilDoc, Transaction transaction, CivilSurface baseSurface, CivilSurface comparisonSurface)
+  private static bool IsMultipleOf(double value, double step)
   {
-    var volumeSurface = CreateTinVolumeSurface(civilDoc, transaction, baseSurface, comparisonSurface);
-    return volumeSurface.GetVolumeProperties();
+    var ratio = value / step;
+    return Math.Abs(ratio - Math.Round(ratio)) < 1e-6;
   }
 
-  private static TinVolumeSurface CreateTinVolumeSurface(Autodesk.Civil.ApplicationServices.CivilDocument civilDoc, Transaction transaction, CivilSurface baseSurface, CivilSurface comparisonSurface)
+  // Civil 3D cannot compare a volume surface against another surface and fails with an opaque API error.
+  private static CivilSurface FindVolumeInputSurface(
+    Autodesk.Civil.ApplicationServices.CivilDocument civilDoc,
+    Transaction transaction,
+    string surfaceName)
   {
-    var name = $"{baseSurface.Name}_{comparisonSurface.Name}_Volume";
-    var surfaceId = TinVolumeSurface.Create(name, baseSurface.ObjectId, comparisonSurface.ObjectId);
-    return CivilObjectUtils.GetRequiredObject<TinVolumeSurface>(transaction, surfaceId, OpenMode.ForRead);
+    var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, surfaceName, OpenMode.ForRead);
+    if (surface is TinVolumeSurface or GridVolumeSurface)
+    {
+      throw new JsonRpcDispatchException(
+        "CIVIL3D.INVALID_INPUT",
+        $"Surface '{surface.Name}' is a volume surface; use a TIN or grid surface as base and comparison.");
+    }
+
+    return surface;
+  }
+
+  // Opens only the matching surface for write (FindSurfaceByName(ForWrite) opens every surface it
+  // walks past) and refuses data-shortcut references, which Civil 3D rejects with an opaque error.
+  // Delete, style and analysis are local to the consuming drawing and valid on a data-shortcut reference;
+  // edits of the surface definition (points, breaklines, boundaries, build options...) are not.
+  private static CivilSurface FindSurfaceForWrite(
+    Autodesk.Civil.ApplicationServices.CivilDocument civilDoc,
+    Transaction transaction,
+    string name,
+    bool allowReference = false)
+  {
+    var surface = CivilObjectUtils.FindSurfaceByName(civilDoc, transaction, name, OpenMode.ForRead);
+    if (surface.IsReferenceObject && !allowReference)
+    {
+      throw new JsonRpcDispatchException(
+        "CIVIL3D.INVALID_INPUT",
+        $"Surface '{surface.Name}' is a data-shortcut reference; edit it in its source drawing.");
+    }
+
+    surface.UpgradeOpen();
+    return surface;
+  }
+
+  private static void EnsureSurfaceNameAvailable(
+    Autodesk.Civil.ApplicationServices.CivilDocument civilDoc,
+    Transaction transaction,
+    string name,
+    ObjectId? except = null)
+  {
+    if (string.IsNullOrWhiteSpace(name))
+    {
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "Surface name must not be empty.");
+    }
+
+    foreach (ObjectId objectId in civilDoc.GetSurfaceIds())
+    {
+      if (except is ObjectId skip && objectId == skip)
+      {
+        continue;
+      }
+
+      var existing = CivilObjectUtils.GetRequiredObject<CivilSurface>(transaction, objectId, OpenMode.ForRead);
+      if (string.Equals(existing.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.CONFLICT", $"A surface named '{existing.Name}' already exists. Choose another name or delete it first.");
+      }
+    }
+  }
+
+  private static List<string>? ParseOptionalHandles(JsonObject? parameters, string name)
+  {
+    if (PluginRuntime.GetParameter(parameters, name) is not JsonArray array)
+    {
+      return null;
+    }
+
+    var handles = array
+      .Select(node => node?.GetValue<string>()?.Trim())
+      .Where(handle => !string.IsNullOrEmpty(handle))
+      .Select(handle => handle!)
+      .ToList();
+    return handles.Count == 0 ? null : handles;
+  }
+
+  private static ObjectIdCollection ResolveEntityIds(Database database, Transaction transaction, IEnumerable<string> handles)
+  {
+    var ids = new ObjectIdCollection();
+    foreach (var handle in handles)
+    {
+      if (!long.TryParse(handle, System.Globalization.NumberStyles.HexNumber, null, out var value) ||
+          !database.TryGetObjectId(new Handle(value), out var id) ||
+          id.IsErased ||
+          transaction.GetObject(id, OpenMode.ForRead) is not Autodesk.AutoCAD.DatabaseServices.Entity)
+      {
+        throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"No drawing entity with handle '{handle}'.");
+      }
+
+      ids.Add(id);
+    }
+
+    return ids;
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "civil3d-mcp-itza",
-  "version": "1.2.1",
+  "version": "1.2.8",
   "description": "MCP server for interacting with Autodesk Civil 3D.",
   "main": "build/index.js",
   "type": "module",

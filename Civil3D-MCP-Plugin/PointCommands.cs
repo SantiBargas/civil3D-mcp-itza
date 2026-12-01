@@ -9,8 +9,8 @@ public static class PointCommands
   public static Task<object?> ListCogoPointsAsync(JsonObject? parameters)
   {
     var groupName = PluginRuntime.GetOptionalString(parameters, "groupName");
-    var limit = PluginRuntime.GetOptionalInt(parameters, "limit") ?? int.MaxValue;
-    var offset = PluginRuntime.GetOptionalInt(parameters, "offset") ?? 0;
+    var limit = Math.Clamp(PluginRuntime.GetOptionalInt(parameters, "limit") ?? 500, 1, 5000);
+    var offset = Math.Max(0, PluginRuntime.GetOptionalInt(parameters, "offset") ?? 0);
 
     return CivilExecution.ReadAsync<object?>((doc, civilDoc, database, transaction) =>
     {
@@ -31,6 +31,7 @@ public static class PointCommands
       {
         ["totalCount"] = allPoints.Count,
         ["returnedCount"] = page.Count,
+        ["nextOffset"] = offset + page.Count < allPoints.Count ? offset + page.Count : null,
         ["points"] = page,
         ["units"] = CivilObjectUtils.LinearUnits(database),
       };

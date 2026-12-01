@@ -761,9 +761,15 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
 
 export function findToolCatalogEntry(toolName: string, action?: string): ToolCatalogEntry | undefined {
   if (action) {
-    return TOOL_CATALOG.find(
+    const exact = TOOL_CATALOG.find(
       (entry) => entry.toolName === toolName && entry.action === action,
     );
+    if (exact) return exact;
+    // Tools without an `action` key (civil3d_health) are catalogued as "execute"; accept the action
+    // their name ends with instead of failing with "not found in the tool catalog".
+    return toolName.endsWith(`_${action}`)
+      ? TOOL_CATALOG.find((entry) => entry.toolName === toolName && entry.action === "execute")
+      : undefined;
   }
 
   const exactToolMatch = TOOL_CATALOG.find((entry) => entry.toolName === toolName);

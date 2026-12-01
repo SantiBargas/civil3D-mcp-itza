@@ -108,16 +108,17 @@ public static class LabelCommands
 
       if (string.Equals(objectType, "profile", StringComparison.OrdinalIgnoreCase) && string.Equals(labelType, "label_set", StringComparison.OrdinalIgnoreCase))
       {
+        // A profile has no label set of its own: its labels live in each profile view.
+        var profileViewName = PluginRuntime.GetOptionalString(parameters, "profileViewName")
+          ?? throw new JsonRpcDispatchException(
+            "CIVIL3D.INVALID_INPUT",
+            "Profile labels live in a profile view: pass 'profileViewName' (or use civil3d_standards label_set_apply / profile_label_add).");
+        var profile = (Autodesk.Civil.DatabaseServices.Profile)target;
+        var alignment = CivilObjectUtils.GetRequiredObject<Autodesk.Civil.DatabaseServices.Alignment>(transaction, profile.AlignmentId, OpenMode.ForRead);
         var labelSetId = LookupUtils.GetProfileLabelSetId(civilDoc, transaction, labelStyle);
-        ApplyObjectIdProperty(target, labelSetId, "LabelSetId");
-        return new Dictionary<string, object?>
-        {
-          ["objectType"] = objectType,
-          ["objectName"] = objectName,
-          ["labelType"] = labelType,
-          ["labelStyle"] = ResolveObjectName(transaction, labelSetId),
-          ["applied"] = true,
-        };
+        var set = CivilObjectUtils.GetRequiredObject<Autodesk.Civil.DatabaseServices.Styles.ProfileLabelSetStyle>(transaction, labelSetId, OpenMode.ForRead);
+        var replaceExisting = PluginRuntime.GetOptionalBool(parameters, "replaceExisting") ?? true;
+        return LabelSetCommands.ApplyProfileSet(set, alignment, profile.Name, profileViewName, replaceExisting, transaction);
       }
 
       if (string.Equals(objectType, "profile", StringComparison.OrdinalIgnoreCase) && string.Equals(labelType, "station", StringComparison.OrdinalIgnoreCase))
@@ -330,7 +331,8 @@ public static class LabelCommands
 
     if (collection == null)
     {
-      return Array.Empty<ObjectId>();
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT",
+        $"No label style collection for '{objectType}'. Use a label kind: parcel_area, parcel_line, parcel_curve, pipe, structure, surface_contour, surface_spot_elevation, surface_slope, alignment_major_station, alignment_minor_station, alignment_geometry_point, alignment_station_offset, alignment_line, alignment_curve, profile_major_station, profile_minor_station, profile_line, profile_curve, profile_grade_break, point, general_note, general_line, general_curve (or alignment/profile for label sets).");
     }
 
     return CivilObjectUtils.ToObjectIds(collection).Where(objectId => objectId != ObjectId.Null).ToList();

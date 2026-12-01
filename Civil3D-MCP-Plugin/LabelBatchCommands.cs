@@ -27,6 +27,24 @@ public static class LabelBatchCommands
       "parcel_curve" => labelStyles.ParcelLabelStyles.CurveLabelStyles,
       "pipe" => labelStyles.PipeLabelStyles.PlanProfileLabelStyles,
       "structure" => labelStyles.StructureLabelStyles.LabelStyles,
+      "surface_contour" => labelStyles.SurfaceLabelStyles.ContourLabelStyles,
+      "surface_spot_elevation" => labelStyles.SurfaceLabelStyles.SpotElevationLabelStyles,
+      "surface_slope" => labelStyles.SurfaceLabelStyles.SlopeLabelStyles,
+      "alignment_major_station" => labelStyles.AlignmentLabelStyles.MajorStationLabelStyles,
+      "alignment_minor_station" => labelStyles.AlignmentLabelStyles.MinorStationLabelStyles,
+      "alignment_geometry_point" => labelStyles.AlignmentLabelStyles.GeometryPointLabelStyles,
+      "alignment_station_offset" => labelStyles.AlignmentLabelStyles.StationOffsetLabelStyles,
+      "alignment_line" => labelStyles.AlignmentLabelStyles.LineLabelStyles,
+      "alignment_curve" => labelStyles.AlignmentLabelStyles.CurveLabelStyles,
+      "profile_major_station" => labelStyles.ProfileLabelStyles.MajorStationLabelStyles,
+      "profile_minor_station" => labelStyles.ProfileLabelStyles.MinorStationLabelStyles,
+      "profile_line" => labelStyles.ProfileLabelStyles.LineLabelStyles,
+      "profile_curve" => labelStyles.ProfileLabelStyles.CurveLabelStyles,
+      "profile_grade_break" => labelStyles.ProfileLabelStyles.GradeBreakLabelStyles,
+      "point" => labelStyles.PointLabelStyles.LabelStyles,
+      "general_note" => labelStyles.GeneralNoteLabelStyles,
+      "general_line" => labelStyles.GeneralLineLabelStyles,
+      "general_curve" => labelStyles.GeneralCurveLabelStyles,
       _ => null,
     };
   }
@@ -286,6 +304,94 @@ public static class LabelBatchCommands
         ["deleted"] = labels.Count,
       };
     });
+  }
+
+  // Moves existing labels (any object type): absolute x/y, relative dx/dy, rotation in degrees, or reset to the
+  // style's original position. Validates every item before touching any.
+  public static Task<object?> MoveLabelsAsync(JsonObject? parameters)
+  {
+    var items = (PluginRuntime.GetParameter(parameters, "moves") as JsonArray)?.OfType<JsonObject>().ToList()
+      ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "moves is required: [{ handle, x?, y?, dx?, dy?, rotation?, reset? }].");
+    if (items.Count == 0 || items.Count > 500)
+      throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", "moves needs 1 to 500 labels.");
+
+    return CivilExecution.WriteAsync<object?>((doc, civilDoc, database, transaction) =>
+    {
+      var plan = new List<(Label Label, JsonObject Item)>();
+      for (var i = 0; i < items.Count; i++)
+      {
+        var item = items[i];
+        var handle = item["handle"]?.GetValue<string>();
+        var id = ObjectId.Null;
+        if (string.IsNullOrWhiteSpace(handle) || !long.TryParse(handle, System.Globalization.NumberStyles.HexNumber, null, out var value)
+            || !database.TryGetObjectId(new Handle(value), out id) || id.IsErased)
+          throw new JsonRpcDispatchException("CIVIL3D.OBJECT_NOT_FOUND", $"moves[{i}] handle '{handle}' does not exist. Nothing was moved.");
+        var label = transaction.GetObject(id, OpenMode.ForWrite) as Label
+          ?? throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"moves[{i}] '{handle}' is not a Civil 3D label. Nothing was moved.");
+        var absolute = item["x"] is not null || item["y"] is not null;
+        var relative = item["dx"] is not null || item["dy"] is not null;
+        var reset = item["reset"]?.GetValue<bool>() ?? false;
+        if (absolute && relative)
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"moves[{i}]: give x/y or dx/dy, not both. Nothing was moved.");
+        if (reset && (absolute || relative))
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"moves[{i}]: reset cannot be combined with a new position. Nothing was moved.");
+        if (!absolute && !relative && !reset && item["rotation"] is null)
+          throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"moves[{i}]: nothing to change (x/y, dx/dy, rotation or reset). Nothing was moved.");
+        plan.Add((label, item));
+      }
+
+      var moved = new List<Dictionary<string, object?>>();
+      foreach (var (label, item) in plan)
+      {
+        var before = label.LabelLocation;
+        if (item["reset"]?.GetValue<bool>() ?? false)
+        {
+          label.ResetLocation();
+        }
+        else if (item["x"] is not null || item["y"] is not null)
+        {
+          label.LabelLocation = new Point3d(item["x"]?.GetValue<double>() ?? before.X, item["y"]?.GetValue<double>() ?? before.Y, before.Z);
+        }
+        else if (item["dx"] is not null || item["dy"] is not null)
+        {
+          label.LabelLocation = before + new Vector3d(item["dx"]?.GetValue<double>() ?? 0, item["dy"]?.GetValue<double>() ?? 0, 0);
+        }
+        if (item["rotation"] is JsonNode rotation)
+        {
+          try
+          {
+            label.RotationAngle = rotation.GetValue<double>() * Math.PI / 180.0;
+          }
+          catch (InvalidOperationException)
+          {
+            // Labels whose style fixes the orientation (e.g. pipe-network part labels) reject any rotation.
+            throw new JsonRpcDispatchException("CIVIL3D.INVALID_INPUT", $"Label '{CivilObjectUtils.GetHandle(label)}' does not accept a rotation: its style sets the orientation. Nothing was moved.");
+          }
+        }
+
+        var after = label.LabelLocation;
+        moved.Add(new Dictionary<string, object?>
+        {
+          ["handle"] = CivilObjectUtils.GetHandle(label),
+          ["from"] = new Dictionary<string, object?> { ["x"] = Math.Round(before.X, 3), ["y"] = Math.Round(before.Y, 3) },
+          ["to"] = new Dictionary<string, object?> { ["x"] = Math.Round(after.X, 3), ["y"] = Math.Round(after.Y, 3) },
+          ["rotation"] = LabelRotationDegrees(label),
+          ["dragged"] = label.Dragged,
+        });
+      }
+
+      return new Dictionary<string, object?>
+      {
+        ["moved"] = moved.Count,
+        ["labels"] = moved,
+      };
+    });
+  }
+
+  private static double? LabelRotationDegrees(Label label)
+  {
+    try { return Math.Round(label.RotationAngle * 180.0 / Math.PI, 3); }
+    catch (InvalidOperationException) { return null; }
   }
 
   private static void RunItem(int index, string name, Action action)

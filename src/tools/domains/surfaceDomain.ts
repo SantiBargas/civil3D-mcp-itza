@@ -17,10 +17,12 @@ const Point2DOr3DSchema = z.union([Point3DSchema, Point2DSchema]);
 
 const GenericSurfaceResponseSchema = z.object({}).passthrough();
 
+const SurfaceTypeSchema = z.enum(["TIN", "Grid", "TINVolume", "GridVolume"]);
+
 const SurfaceSummarySchema = z.object({
   name: z.string(),
   handle: z.string(),
-  type: z.enum(["TIN", "Grid", "TINVolume"]),
+  type: SurfaceTypeSchema,
   isReference: z.boolean(),
   sourcePath: z.string().nullable(),
 });
@@ -32,17 +34,18 @@ const SurfaceListResponseSchema = z.object({
 const SurfaceDetailResponseSchema = z.object({
   name: z.string(),
   handle: z.string(),
-  type: z.enum(["TIN", "Grid", "TINVolume"]),
+  type: SurfaceTypeSchema,
   style: z.string(),
   layer: z.string(),
+  // Volume surfaces have no terrain areas; Grid and volume surfaces have no triangle count.
   statistics: z.object({
     minimumElevation: z.number(),
     maximumElevation: z.number(),
     meanElevation: z.number(),
-    area2d: z.number(),
-    area3d: z.number(),
+    area2d: z.number().nullable(),
+    area3d: z.number().nullable(),
     numberOfPoints: z.number(),
-    numberOfTriangles: z.number(),
+    numberOfTriangles: z.number().nullable(),
   }),
   boundingBox: z.object({
     minX: z.number(),
@@ -52,8 +55,6 @@ const SurfaceDetailResponseSchema = z.object({
   }),
   units: z.string(),
   isReference: z.boolean(),
-  dependentAlignments: z.array(z.string()),
-  dependentCorridors: z.array(z.string()),
 });
 
 const SurfaceElevationResponseSchema = z.object({
@@ -71,6 +72,11 @@ const SurfaceVolumeResultSchema = z.object({
   cutArea: z.number().nullable(),
   fillArea: z.number().nullable(),
   method: z.string(),
+  cutFactor: z.number().optional(),
+  fillFactor: z.number().optional(),
+  adjustedCutVolume: z.number().optional(),
+  adjustedFillVolume: z.number().optional(),
+  adjustedNetVolume: z.number().optional(),
   units: z.object({
     volume: z.string(),
     area: z.string(),
@@ -94,10 +100,10 @@ const SurfaceStatisticsResultSchema = z.object({
   minimumElevation: z.number(),
   maximumElevation: z.number(),
   meanElevation: z.number(),
-  area2d: z.number(),
-  area3d: z.number(),
+  area2d: z.number().nullable(),
+  area3d: z.number().nullable(),
   numberOfPoints: z.number(),
-  numberOfTriangles: z.number(),
+  numberOfTriangles: z.number().nullable(),
   units: z.object({
     horizontal: z.string(),
     vertical: z.string(),
@@ -179,10 +185,10 @@ const SurfaceComparisonWorkflowResponseSchema = z.object({
     elevationDeltaMean: z.number(),
     elevationDeltaMin: z.number(),
     elevationDeltaMax: z.number(),
-    area2dDelta: z.number(),
-    area3dDelta: z.number(),
+    area2dDelta: z.number().nullable(),
+    area3dDelta: z.number().nullable(),
     pointCountDelta: z.number(),
-    triangleCountDelta: z.number(),
+    triangleCountDelta: z.number().nullable(),
     netVolumeDirection: z.enum(["cut", "fill", "balanced"]),
   }),
 });
@@ -214,7 +220,6 @@ const canonicalSurfaceInputShape = {
     "analyze_slope",
     "analyze_elevation",
     "analyze_directions",
-    "watershed_add",
     "contour_interval_set",
     "statistics_get",
     "sample_elevations",
@@ -226,23 +231,49 @@ const canonicalSurfaceInputShape = {
     "analysis_generate",
     "label_add",
     "create_from_las",
+    "add_contours",
+    "build_options_set",
+    "boundary_list",
+    "boundary_remove",
+    "volume_surface_create",
+    "paste_surface",
+    "raise_lower",
+    "rename",
   ]),
   name: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
   points: z.array(Point2DOr3DSchema).optional(),
+  entityHandles: z.array(z.string()).optional(),
   analysisType: z.enum(["elevations", "slopes", "directions", "contours", "watersheds"]).optional(),
   style: z.string().optional(),
   layer: z.string().optional(),
+  majorLayer: z.string().optional(),
+  includeHandles: z.boolean().optional(),
   description: z.string().optional(),
-  breaklineType: z.enum(["standard", "wall", "proximity"]).optional(),
+  breaklineType: z.enum(["standard", "proximity", "non_destructive"]).optional(),
   boundaryType: z.enum(["show", "hide", "outer", "data_clip"]).optional(),
+  boundaryName: z.string().optional(),
+  boundaryIndex: z.number().int().min(0).optional(),
+  nonDestructive: z.boolean().optional(),
+  midOrdinateDistance: z.number().positive().optional(),
+  maximumDistance: z.number().nonnegative().optional(),
+  weedingDistance: z.number().nonnegative().optional(),
+  weedingAngle: z.number().nonnegative().optional(),
+  maximumTriangleLength: z.number().positive().nullable().optional(),
+  excludeElevationsBelow: z.number().nullable().optional(),
+  excludeElevationsAbove: z.number().nullable().optional(),
   minorInterval: z.number().optional(),
   majorInterval: z.number().optional(),
   baseSurface: z.string().optional(),
   comparisonSurface: z.string().optional(),
-  // Shared by volume actions (tin_volume…) and sample_elevations (grid…); each action's own schema narrows it.
-  method: z.enum(["tin_volume", "average_end_area", "prismoidal", "grid", "points", "transect"]).optional(),
+  sourceSurface: z.string().optional(),
+  newName: z.string().optional(),
+  deltaElevation: z.number().optional(),
+  cutFactor: z.number().positive().optional(),
+  fillFactor: z.number().positive().optional(),
+  // Shared by volume actions (tin_volume) and sample_elevations (grid…); each action's own schema narrows it.
+  method: z.enum(["tin_volume", "grid", "points", "transect"]).optional(),
   format: z.enum(["summary", "detailed"]).optional(),
   pointGroup: z.string().optional(),
   labelKind: z.enum(["spot_elevation", "slope", "slope_two_point", "contour"]).optional(),
@@ -254,14 +285,11 @@ const canonicalSurfaceInputShape = {
   boundary: z.array(Point2DSchema).optional(),
   ranges: z.array(z.object({ min: z.number(), max: z.number() })).optional(),
   numRanges: z.number().int().optional(),
-  depthThreshold: z.number().positive().optional(),
-  mergeAdjacentWatersheds: z.boolean().optional(),
   gridSpacing: z.number().positive().optional(),
   startPoint: Point2DSchema.optional(),
   endPoint: Point2DSchema.optional(),
   numSamples: z.number().int().min(2).optional(),
   filePath: z.string().optional(),
-  coordinateSystem: z.string().optional(),
   stepDistance: z.number().positive().optional(),
   maxSteps: z.number().int().positive().optional(),
   drainageArea: z.number().positive().optional(),
@@ -338,7 +366,8 @@ const SurfaceCreateFromLasArgsSchema = z.object({
   classifications: z.array(z.number().int().min(0).max(255)).optional(),
   thinning: z.enum(["mean", "min"]).optional(),
   maxPoints: z.number().int().positive().optional(),
-  boundary: z.array(Point2DSchema).optional(),
+  // Clips the cloud before thinning and becomes the surface's outer boundary.
+  boundary: z.array(Point2DSchema).min(3).optional(),
 });
 
 const SurfaceGetStatisticsArgsSchema = z.object({
@@ -367,27 +396,124 @@ const SurfaceAddPointsArgsSchema = z.object({
   description: z.string().optional(),
 });
 
+const oneSourceMessage = "Pass either 'points' or 'entityHandles', not both.";
+
+const hasExactlyOneSource = (value: { points?: unknown[]; entityHandles?: string[] }): boolean =>
+  (value.points !== undefined && value.points.length > 0) !== (value.entityHandles !== undefined && value.entityHandles.length > 0);
+
+const isMajorMultipleOfMinor = (value: { minorInterval: number; majorInterval: number }): boolean => {
+  const ratio = value.majorInterval / value.minorInterval;
+  return value.majorInterval >= value.minorInterval && Math.abs(ratio - Math.round(ratio)) < 1e-6;
+};
+
+const majorMultipleMessage = "majorInterval must be >= minorInterval and a whole multiple of it.";
+
 const SurfaceAddBreaklineArgsSchema = z.object({
   action: z.literal("add_breakline"),
   name: z.string(),
-  breaklineType: z.enum(["standard", "wall", "proximity"]),
-  points: z.array(Point3DSchema),
+  breaklineType: z.enum(["standard", "proximity", "non_destructive"]).optional(),
+  // standard/non_destructive need 3D points; proximity takes its elevations from the TIN points it touches.
+  points: z.array(Point3DSchema).min(2).optional(),
+  // 3D polylines, feature lines, survey figures, lines or polylines in the drawing.
+  entityHandles: z.array(z.string()).min(1).optional(),
+  midOrdinateDistance: z.number().positive().optional(),
   description: z.string().optional(),
-});
+}).refine(hasExactlyOneSource, { message: oneSourceMessage });
 
 const SurfaceAddBoundaryArgsSchema = z.object({
   action: z.literal("add_boundary"),
   name: z.string(),
   boundaryType: z.enum(["show", "hide", "outer", "data_clip"]),
-  points: z.array(Point2DSchema),
+  points: z.array(Point2DSchema).min(3).optional(),
+  // Closed polylines / feature lines / parcels in the drawing.
+  entityHandles: z.array(z.string()).min(1).optional(),
+  boundaryName: z.string().optional(),
+  nonDestructive: z.boolean().optional(),
+  midOrdinateDistance: z.number().positive().optional(),
+}).refine(hasExactlyOneSource, { message: oneSourceMessage });
+
+const SurfaceBoundaryListArgsSchema = z.object({
+  action: z.literal("boundary_list"),
+  name: z.string(),
+});
+
+const SurfaceBoundaryRemoveArgsSchema = z.object({
+  action: z.literal("boundary_remove"),
+  name: z.string(),
+  boundaryName: z.string().optional(),
+  boundaryIndex: z.number().int().min(0).optional(),
+}).refine((value) => (value.boundaryName !== undefined) !== (value.boundaryIndex !== undefined), {
+  message: "Pass exactly one of 'boundaryName' or 'boundaryIndex' (from boundary_list).",
+});
+
+const SurfaceAddContoursArgsSchema = z.object({
+  action: z.literal("add_contours"),
+  name: z.string(),
+  // Polylines whose elevation is the contour elevation (2D polylines with elevation, or 3D polylines).
+  entityHandles: z.array(z.string()).min(1),
+  midOrdinateDistance: z.number().positive().optional(),
+  maximumDistance: z.number().nonnegative().optional(),
+  weedingDistance: z.number().nonnegative().optional(),
+  weedingAngle: z.number().nonnegative().optional(),
+  description: z.string().optional(),
+});
+
+const SurfaceBuildOptionsSetArgsSchema = z.object({
+  action: z.literal("build_options_set"),
+  name: z.string(),
+  // null turns the option off.
+  maximumTriangleLength: z.number().positive().nullable().optional(),
+  excludeElevationsBelow: z.number().nullable().optional(),
+  excludeElevationsAbove: z.number().nullable().optional(),
+}).refine(
+  (value) => value.maximumTriangleLength !== undefined || value.excludeElevationsBelow !== undefined || value.excludeElevationsAbove !== undefined,
+  { message: "Pass at least one of maximumTriangleLength, excludeElevationsBelow, excludeElevationsAbove." },
+);
+
+const SurfaceVolumeSurfaceCreateArgsSchema = z.object({
+  action: z.literal("volume_surface_create"),
+  name: z.string(),
+  baseSurface: z.string(),
+  comparisonSurface: z.string(),
+  style: z.string().optional(),
+  layer: z.string().optional(),
+  description: z.string().optional(),
+  // Bulking (cut) and shrinkage (fill) factors applied to the adjusted volumes.
+  cutFactor: z.number().positive().optional(),
+  fillFactor: z.number().positive().optional(),
+  boundary: z.array(Point2DSchema).min(3).optional(),
+});
+
+const SurfacePasteArgsSchema = z.object({
+  action: z.literal("paste_surface"),
+  name: z.string(),
+  sourceSurface: z.string(),
+});
+
+const SurfaceRaiseLowerArgsSchema = z.object({
+  action: z.literal("raise_lower"),
+  name: z.string(),
+  deltaElevation: z.number().refine((value) => value !== 0, { message: "deltaElevation must not be 0." }),
+});
+
+const SurfaceRenameArgsSchema = z.object({
+  action: z.literal("rename"),
+  name: z.string(),
+  newName: z.string().min(1).optional(),
+  description: z.string().optional(),
+}).refine((value) => value.newName !== undefined || value.description !== undefined, {
+  message: "Pass newName and/or description.",
 });
 
 const SurfaceExtractContoursArgsSchema = z.object({
   action: z.literal("extract_contours"),
   name: z.string(),
-  minorInterval: z.number(),
-  majorInterval: z.number(),
-});
+  minorInterval: z.number().positive(),
+  majorInterval: z.number().positive(),
+  layer: z.string().optional(),
+  majorLayer: z.string().optional(),
+  includeHandles: z.boolean().optional(),
+}).refine(isMajorMultipleOfMinor, { message: majorMultipleMessage });
 
 const SurfaceComputeVolumeArgsSchema = z.object({
   action: z.literal("compute_volume"),
@@ -399,7 +525,10 @@ const SurfaceVolumeCalculateArgsSchema = z.object({
   action: z.literal("volume_calculate"),
   baseSurface: z.string(),
   comparisonSurface: z.string(),
-  method: z.enum(["tin_volume", "average_end_area", "prismoidal"]).optional(),
+  // Only Civil 3D's TIN volume method is implemented.
+  method: z.literal("tin_volume").optional(),
+  cutFactor: z.number().positive().optional(),
+  fillFactor: z.number().positive().optional(),
 });
 
 const SurfaceVolumeReportArgsSchema = z.object({
@@ -416,24 +545,20 @@ const SurfaceVolumeByRegionArgsSchema = z.object({
   boundary: z.array(Point2DSchema).min(3),
 });
 
+// analyze_* only read the ranges stored on the surface; analysis_generate sets them.
 const SurfaceAnalyzeSlopeArgsSchema = z.object({
   action: z.literal("analyze_slope"),
   name: z.string(),
-  ranges: z.array(z.object({ min: z.number(), max: z.number() })).optional(),
-  numRanges: z.number().int().min(2).max(20).optional(),
 });
 
 const SurfaceAnalyzeElevationArgsSchema = z.object({
   action: z.literal("analyze_elevation"),
   name: z.string(),
-  ranges: z.array(z.object({ min: z.number(), max: z.number() })).optional(),
-  numRanges: z.number().int().min(2).max(20).optional(),
 });
 
 const SurfaceAnalyzeDirectionsArgsSchema = z.object({
   action: z.literal("analyze_directions"),
   name: z.string(),
-  numRanges: z.number().int().min(4).max(16).optional(),
 });
 
 const SurfaceWatershedAddArgsSchema = z.object({
@@ -448,7 +573,7 @@ const SurfaceContourIntervalSetArgsSchema = z.object({
   name: z.string(),
   minorInterval: z.number().positive(),
   majorInterval: z.number().positive(),
-});
+}).refine(isMajorMultipleOfMinor, { message: majorMultipleMessage });
 
 const SurfaceStatisticsGetArgsSchema = z.object({
   action: z.literal("statistics_get"),
@@ -463,8 +588,8 @@ const SurfaceSampleElevationsArgsSchema = z.object({
   points: z.array(Point2DSchema).optional(),
   startPoint: Point2DSchema.optional(),
   endPoint: Point2DSchema.optional(),
-  numSamples: z.number().int().min(2).optional(),
-  boundary: z.array(Point2DSchema).optional(),
+  numSamples: z.number().int().min(2).max(5000).optional(),
+  boundary: z.array(Point2DSchema).min(3).optional(),
 });
 
 const SurfaceCreateFromDemArgsSchema = z.object({
@@ -474,7 +599,6 @@ const SurfaceCreateFromDemArgsSchema = z.object({
   style: z.string().optional(),
   layer: z.string().optional(),
   description: z.string().optional(),
-  coordinateSystem: z.string().optional(),
 });
 
 const SurfaceComparisonWorkflowArgsSchema = z.object({
@@ -496,6 +620,31 @@ const SurfaceDrainageWorkflowArgsSchema = z.object({
   areaUnits: z.enum(["acres", "hectares"]),
   intensityUnits: z.enum(["in_per_hr", "mm_per_hr"]),
 });
+
+function nullableDelta(comparison: number | null, base: number | null): number | null {
+  return comparison === null || base === null ? null : comparison - base;
+}
+
+type FlowPath = z.infer<typeof HydrologyFlowPathResponseSchema>;
+type DrainageElevationProfile = z.infer<typeof DrainageElevationProfileSchema>;
+
+// The flow path already carries the sampled elevations; resampling them could only add nulls.
+export function buildDrainageElevationProfile(flowPath: FlowPath): DrainageElevationProfile {
+  const elevations = flowPath.points.map((point) => point.elevation);
+  const startElevation = elevations[0] ?? flowPath.startPoint.elevation;
+  const endElevation = elevations[elevations.length - 1] ?? flowPath.endPoint.elevation;
+  return {
+    surfaceName: flowPath.surfaceName,
+    sampleCount: flowPath.points.length,
+    startElevation,
+    endElevation,
+    minimumElevation: elevations.length > 0 ? Math.min(...elevations) : Math.min(startElevation, endElevation),
+    maximumElevation: elevations.length > 0 ? Math.max(...elevations) : Math.max(startElevation, endElevation),
+    totalDrop: startElevation - endElevation,
+    units: flowPath.units.vertical,
+    samples: flowPath.points,
+  };
+}
 
 export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
   domain: "surface",
@@ -631,8 +780,10 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("addSurfaceBreakline", {
           name: args.name,
-          breaklineType: args.breaklineType,
+          breaklineType: args.breaklineType ?? "standard",
           points: args.points,
+          entityHandles: args.entityHandles,
+          midOrdinateDistance: args.midOrdinateDistance,
           description: args.description,
         }),
       ),
@@ -650,6 +801,145 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           name: args.name,
           boundaryType: args.boundaryType,
           points: args.points,
+          entityHandles: args.entityHandles,
+          boundaryName: args.boundaryName,
+          nonDestructive: args.nonDestructive,
+          midOrdinateDistance: args.midOrdinateDistance,
+        }),
+      ),
+    },
+    boundary_list: {
+      action: "boundary_list",
+      inputSchema: SurfaceBoundaryListArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["query", "inspect"],
+      requiresActiveDrawing: true,
+      safeForRetry: true,
+      pluginMethods: ["listSurfaceBoundaries"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("listSurfaceBoundaries", {
+          name: args.name,
+        }),
+      ),
+    },
+    boundary_remove: {
+      action: "boundary_remove",
+      inputSchema: SurfaceBoundaryRemoveArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit", "delete"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["removeSurfaceBoundary"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("removeSurfaceBoundary", {
+          name: args.name,
+          boundaryName: args.boundaryName,
+          boundaryIndex: args.boundaryIndex,
+        }),
+      ),
+    },
+    add_contours: {
+      action: "add_contours",
+      inputSchema: SurfaceAddContoursArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["addSurfaceContours"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("addSurfaceContours", {
+          name: args.name,
+          entityHandles: args.entityHandles,
+          midOrdinateDistance: args.midOrdinateDistance,
+          maximumDistance: args.maximumDistance,
+          weedingDistance: args.weedingDistance,
+          weedingAngle: args.weedingAngle,
+          description: args.description,
+        }),
+      ),
+    },
+    build_options_set: {
+      action: "build_options_set",
+      inputSchema: SurfaceBuildOptionsSetArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: true,
+      pluginMethods: ["setSurfaceBuildOptions"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("setSurfaceBuildOptions", {
+          name: args.name,
+          maximumTriangleLength: args.maximumTriangleLength,
+          excludeElevationsBelow: args.excludeElevationsBelow,
+          excludeElevationsAbove: args.excludeElevationsAbove,
+        }),
+      ),
+    },
+    volume_surface_create: {
+      action: "volume_surface_create",
+      inputSchema: SurfaceVolumeSurfaceCreateArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["create"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["createVolumeSurface"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("createVolumeSurface", {
+          name: args.name,
+          baseSurface: args.baseSurface,
+          comparisonSurface: args.comparisonSurface,
+          style: args.style,
+          layer: args.layer,
+          description: args.description,
+          cutFactor: args.cutFactor,
+          fillFactor: args.fillFactor,
+          boundary: args.boundary,
+        }),
+      ),
+    },
+    paste_surface: {
+      action: "paste_surface",
+      inputSchema: SurfacePasteArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["pasteSurface"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("pasteSurface", {
+          name: args.name,
+          sourceSurface: args.sourceSurface,
+        }),
+      ),
+    },
+    raise_lower: {
+      action: "raise_lower",
+      inputSchema: SurfaceRaiseLowerArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["raiseSurface"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("raiseSurface", {
+          name: args.name,
+          deltaElevation: args.deltaElevation,
+        }),
+      ),
+    },
+    rename: {
+      action: "rename",
+      inputSchema: SurfaceRenameArgsSchema,
+      responseSchema: GenericSurfaceResponseSchema,
+      capabilities: ["edit"],
+      requiresActiveDrawing: true,
+      safeForRetry: false,
+      pluginMethods: ["renameSurface"],
+      execute: async (args) => await withApplicationConnection(
+        async (appClient) => await appClient.sendCommand("renameSurface", {
+          name: args.name,
+          newName: args.newName,
+          description: args.description,
         }),
       ),
     },
@@ -657,7 +947,8 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       action: "extract_contours",
       inputSchema: SurfaceExtractContoursArgsSchema,
       responseSchema: GenericSurfaceResponseSchema,
-      capabilities: ["generate"],
+      // It draws polylines in the drawing, so it needs approval like any other write.
+      capabilities: ["create", "generate"],
       requiresActiveDrawing: true,
       safeForRetry: false,
       pluginMethods: ["extractSurfaceContours"],
@@ -666,6 +957,9 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           name: args.name,
           minorInterval: args.minorInterval,
           majorInterval: args.majorInterval,
+          layer: args.layer,
+          majorLayer: args.majorLayer,
+          includeHandles: args.includeHandles ?? false,
         }),
       ),
     },
@@ -696,7 +990,9 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         async (appClient) => await appClient.sendCommand("calculateSurfaceVolume", {
           baseSurface: args.baseSurface,
           comparisonSurface: args.comparisonSurface,
-          method: args.method ?? "tin_volume",
+          method: "tin_volume",
+          cutFactor: args.cutFactor,
+          fillFactor: args.fillFactor,
         }),
       ),
     },
@@ -743,8 +1039,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("analyzeSurfaceSlope", {
           name: args.name,
-          ranges: args.ranges ?? null,
-          numRanges: args.numRanges ?? 5,
         }),
       ),
     },
@@ -759,8 +1053,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("analyzeSurfaceElevation", {
           name: args.name,
-          ranges: args.ranges ?? null,
-          numRanges: args.numRanges ?? 5,
         }),
       ),
     },
@@ -775,7 +1067,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       execute: async (args) => await withApplicationConnection(
         async (appClient) => await appClient.sendCommand("analyzeSurfaceDirections", {
           name: args.name,
-          numRanges: args.numRanges ?? 8,
         }),
       ),
     },
@@ -862,7 +1153,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           style: args.style,
           layer: args.layer,
           description: args.description,
-          coordinateSystem: args.coordinateSystem,
         }),
       ),
     },
@@ -910,10 +1200,10 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
             elevationDeltaMean: comparisonSurface.statistics.meanElevation - baseSurface.statistics.meanElevation,
             elevationDeltaMin: comparisonSurface.statistics.minimumElevation - baseSurface.statistics.minimumElevation,
             elevationDeltaMax: comparisonSurface.statistics.maximumElevation - baseSurface.statistics.maximumElevation,
-            area2dDelta: comparisonSurface.statistics.area2d - baseSurface.statistics.area2d,
-            area3dDelta: comparisonSurface.statistics.area3d - baseSurface.statistics.area3d,
+            area2dDelta: nullableDelta(comparisonSurface.statistics.area2d, baseSurface.statistics.area2d),
+            area3dDelta: nullableDelta(comparisonSurface.statistics.area3d, baseSurface.statistics.area3d),
             pointCountDelta: comparisonSurface.statistics.numberOfPoints - baseSurface.statistics.numberOfPoints,
-            triangleCountDelta: comparisonSurface.statistics.numberOfTriangles - baseSurface.statistics.numberOfTriangles,
+            triangleCountDelta: nullableDelta(comparisonSurface.statistics.numberOfTriangles, baseSurface.statistics.numberOfTriangles),
             netVolumeDirection,
           },
         };
@@ -926,7 +1216,7 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       capabilities: ["query", "analyze", "generate"],
       requiresActiveDrawing: true,
       safeForRetry: true,
-      pluginMethods: ["getSurface", "traceHydrologyFlowPath", "getSurfaceElevationsAlong", "estimateHydrologyRunoff"],
+      pluginMethods: ["getSurface", "traceHydrologyFlowPath", "estimateHydrologyRunoff"],
       execute: async (args) => await withApplicationConnection(async (appClient) => {
         const surface = SurfaceDetailResponseSchema.parse(
           await appClient.sendCommand("getSurface", {
@@ -944,16 +1234,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           }),
         );
 
-        const sampledElevations = SurfaceElevationAlongResponseSchema.parse(
-          await appClient.sendCommand("getSurfaceElevationsAlong", {
-            name: args.name,
-            points: flowPath.points.map((point) => ({
-              x: point.x,
-              y: point.y,
-            })),
-          }),
-        );
-
         const runoffEstimate = HydrologyRunoffResponseSchema.parse(
           await appClient.sendCommand("estimateHydrologyRunoff", {
             drainageArea: args.drainageArea,
@@ -964,26 +1244,10 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           }),
         );
 
-        const elevations = sampledElevations.samples
-          .map((sample) => sample.elevation)
-          .filter((elevation): elevation is number => elevation !== null);
-        const startElevation = elevations[0] ?? 0;
-        const endElevation = elevations[elevations.length - 1] ?? 0;
-
         return {
           surface,
           flowPath,
-          elevationProfile: {
-            surfaceName: sampledElevations.surfaceName,
-            sampleCount: sampledElevations.samples.length,
-            startElevation,
-            endElevation,
-            minimumElevation: Math.min(...elevations),
-            maximumElevation: Math.max(...elevations),
-            totalDrop: startElevation - endElevation,
-            units: sampledElevations.units,
-            samples: sampledElevations.samples,
-          },
+          elevationProfile: buildDrainageElevationProfile(flowPath),
           runoffEstimate,
         };
       }),
@@ -1104,7 +1368,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         "analyze_slope",
         "analyze_elevation",
         "analyze_directions",
-        "watershed_add",
         "contour_interval_set",
         "statistics_get",
         "sample_elevations",
@@ -1116,6 +1379,14 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         "analysis_generate",
         "label_add",
         "create_from_las",
+        "add_contours",
+        "build_options_set",
+        "boundary_list",
+        "boundary_remove",
+        "volume_surface_create",
+        "paste_surface",
+        "raise_lower",
+        "rename",
       ],
       resolveAction: (rawArgs) => ({
         action: String(rawArgs.action ?? ""),
@@ -1130,13 +1401,20 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         action: z.enum(["add_points", "add_breakline", "add_boundary", "extract_contours", "compute_volume"]),
         name: z.string().optional(),
         points: z.array(Point2DOr3DSchema).optional(),
+        entityHandles: z.array(z.string()).optional(),
         description: z.string().optional(),
-        breaklineType: z.enum(["standard", "wall", "proximity"]).optional(),
+        breaklineType: z.enum(["standard", "proximity", "non_destructive"]).optional(),
         boundaryType: z.enum(["show", "hide", "outer", "data_clip"]).optional(),
         minorInterval: z.number().optional(),
         majorInterval: z.number().optional(),
         baseSurface: z.string().optional(),
         comparisonSurface: z.string().optional(),
+        midOrdinateDistance: z.number().positive().optional(),
+        boundaryName: z.string().optional(),
+        nonDestructive: z.boolean().optional(),
+        layer: z.string().optional(),
+        majorLayer: z.string().optional(),
+        includeHandles: z.boolean().optional(),
       },
       supportedActions: ["add_points", "add_breakline", "add_boundary", "extract_contours", "compute_volume"],
       resolveAction: (rawArgs) => ({
@@ -1151,7 +1429,9 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
       inputShape: {
         baseSurface: z.string(),
         comparisonSurface: z.string(),
-        method: z.enum(["tin_volume", "average_end_area", "prismoidal"]).optional(),
+        method: z.literal("tin_volume").optional(),
+        cutFactor: z.number().positive().optional(),
+        fillFactor: z.number().positive().optional(),
       },
       supportedActions: ["volume_calculate"],
       resolveAction: (rawArgs) => ({
@@ -1161,6 +1441,8 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           baseSurface: rawArgs.baseSurface,
           comparisonSurface: rawArgs.comparisonSurface,
           method: rawArgs.method,
+          cutFactor: rawArgs.cutFactor,
+          fillFactor: rawArgs.fillFactor,
         },
       }),
     },
@@ -1207,11 +1489,9 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
     {
       toolName: "civil3d_surface_analyze_slope",
       displayName: "Civil 3D Surface Analyze Slope",
-      description: "Analyze slope distribution across a Civil 3D surface.",
+      description: "Reads the slope ranges stored on a Civil 3D surface (set them with civil3d_surface analysis_generate).",
       inputShape: {
         name: z.string(),
-        ranges: z.array(z.object({ min: z.number(), max: z.number() })).optional(),
-        numRanges: z.number().int().min(2).max(20).optional(),
       },
       supportedActions: ["analyze_slope"],
       resolveAction: (rawArgs) => ({
@@ -1219,19 +1499,15 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         args: {
           action: "analyze_slope",
           name: rawArgs.name,
-          ranges: rawArgs.ranges,
-          numRanges: rawArgs.numRanges,
         },
       }),
     },
     {
       toolName: "civil3d_surface_analyze_elevation",
       displayName: "Civil 3D Surface Analyze Elevation",
-      description: "Analyze elevation band distribution across a Civil 3D surface.",
+      description: "Reads the elevation ranges stored on a Civil 3D surface (set them with civil3d_surface analysis_generate).",
       inputShape: {
         name: z.string(),
-        ranges: z.array(z.object({ min: z.number(), max: z.number() })).optional(),
-        numRanges: z.number().int().min(2).max(20).optional(),
       },
       supportedActions: ["analyze_elevation"],
       resolveAction: (rawArgs) => ({
@@ -1239,18 +1515,15 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         args: {
           action: "analyze_elevation",
           name: rawArgs.name,
-          ranges: rawArgs.ranges,
-          numRanges: rawArgs.numRanges,
         },
       }),
     },
     {
       toolName: "civil3d_surface_analyze_directions",
       displayName: "Civil 3D Surface Analyze Directions",
-      description: "Analyze aspect and facing-direction distribution across a Civil 3D surface.",
+      description: "Reads the direction ranges stored on a Civil 3D surface (set them with civil3d_surface analysis_generate).",
       inputShape: {
         name: z.string(),
-        numRanges: z.number().int().min(4).max(16).optional(),
       },
       supportedActions: ["analyze_directions"],
       resolveAction: (rawArgs) => ({
@@ -1258,7 +1531,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         args: {
           action: "analyze_directions",
           name: rawArgs.name,
-          numRanges: rawArgs.numRanges,
         },
       }),
     },
@@ -1358,7 +1630,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
         style: z.string().optional(),
         layer: z.string().optional(),
         description: z.string().optional(),
-        coordinateSystem: z.string().optional(),
       },
       supportedActions: ["create_from_dem"],
       resolveAction: (rawArgs) => ({
@@ -1370,7 +1641,6 @@ export const SURFACE_DOMAIN_DEFINITION: DomainToolDefinition = {
           style: rawArgs.style,
           layer: rawArgs.layer,
           description: rawArgs.description,
-          coordinateSystem: rawArgs.coordinateSystem,
         },
       }),
     },
