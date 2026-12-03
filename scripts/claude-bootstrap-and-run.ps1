@@ -28,5 +28,8 @@ if (-not (Test-Path $buildEntryPath)) {
   }
 }
 
+# El puerto por defecto (3000) choca con los servidores de desarrollo web de esta maquina.
+if (-not $env:MCP_HTTP_PORT) { $env:MCP_HTTP_PORT = "3011" }
+
 & $nodeCommand $buildEntryPath
 exit $LASTEXITCODE

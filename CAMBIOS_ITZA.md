@@ -1192,3 +1192,8 @@ Revisada y limpiada el 11-26: todo lo que figuraba acá está hecho y probado en
 - **Ejecutor de C# en caliente (como `execute_civil_code` de HMK):** descartado a propósito (riesgo).
 - **Distribución:** cada versión sale como kit (`scripts\build-kit.ps1`) y se manda a mano; registro en
   `proyecto/kit/VERSIONES.md`.
+
+## 2026-12-03 — Puerto HTTP 3011 en la máquina de desarrollo
+
+- `scripts/claude-bootstrap-and-run.ps1` fija `MCP_HTTP_PORT=3011` (si no viene definido): en el 3000 chocaba con el
+  servidor local de app-itza. El valor por defecto del código y del `.mcpb` no cambió.
